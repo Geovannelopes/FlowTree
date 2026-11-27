@@ -7,9 +7,13 @@ import { api, errorMessage } from '@/lib/api'
 import { getEcho, initEcho } from '@/lib/echo'
 import { useMetaStore } from '@/stores/meta'
 import { useToastStore } from '@/stores/toast'
+import { useAuthStore } from '@/stores/auth'
+import { hasCardFilters, selectBoardCards, type BoardFilters, type BoardSort } from '@/lib/board'
+import type { TableField, TableLane } from '@/types/board'
 import type { BoardColumn, BoardResponse, Card, PresenceMember, Priority, Project, Sprint, SprintStatus, Wrapped } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
-import AppSelect, { type SelectOption } from '@/components/AppSelect.vue'
+import BoardToolbar from '@/components/board/BoardToolbar.vue'
+import SprintTableView from '@/components/board/SprintTableView.vue'
 import CardCard from '@/components/CardCard.vue'
 import CardModal from '@/components/CardModal.vue'
 import ColumnModal from '@/components/ColumnModal.vue'
@@ -22,15 +26,39 @@ const route = useRoute()
 const router = useRouter()
 const meta = useMetaStore()
 const toast = useToastStore()
+const auth = useAuthStore()
 
 const projectUuid = String(route.params.uuid)
-const LANES_KEY = `flowtree_board_lanes_${projectUuid}`
+const LANES_KEY = `flowtree_board_lanes_${auth.user?.uuid}_${projectUuid}`
+const VIEW_KEY = `flowtree_board_view_${auth.user?.uuid}_${projectUuid}`
+type ViewMode = 'table' | 'kanban' | 'metrics'
+const tableFields: TableField[] = ['assignee', 'status', 'priority', 'due_date', 'flags']
+function savedPreferences(): { view: ViewMode; fields: TableField[]; sort: BoardSort } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}')
+    return {
+      view: ['table', 'kanban', 'metrics'].includes(saved.view) ? saved.view : 'table',
+      fields: Array.isArray(saved.fields) ? tableFields.filter((f) => saved.fields.includes(f)) : [...tableFields],
+      sort: ['position', 'title', 'priority', 'due_date', 'assignee'].includes(saved.sort) ? saved.sort : 'position',
+    }
+  } catch { return { view: 'table', fields: [...tableFields], sort: 'position' } }
+}
+const preferences = savedPreferences()
+const view = ref<ViewMode>(preferences.view)
+const visibleFields = ref<TableField[]>(preferences.fields)
+const sort = ref<BoardSort>(preferences.sort)
+const scope = ref('all')
+watch([view, visibleFields, sort], () => {
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ view: view.value, fields: visibleFields.value, sort: sort.value })) } catch { /* Preferências locais são opcionais. */ }
+}, { deep: true })
 
 const project = ref<Project | null>(null)
 const columns = ref<BoardColumn[]>([])
 const sprints = ref<Sprint[]>([])
 const loading = ref(true)
 const error = ref('')
+const refreshing = ref(false)
+const metricsRevision = ref(0)
 
 const activeSprint = computed(() => sprints.value.find((s) => s.status === 'active') ?? null)
 
@@ -66,19 +94,26 @@ function buildLanes() {
   ]
 }
 
-const completedCount = computed(() => lanes.value.filter((l) => l.group === 'completed').length)
+const scopedLanes = computed(() => lanes.value.filter((lane) => {
+  if (scope.value === 'active') return lane.sprint?.uuid === activeSprint.value?.uuid && lane.sprint !== null
+  return scope.value === 'all' || lane.key === scope.value
+}))
+const completedCount = computed(() => scopedLanes.value.filter((l) => l.group === 'completed').length)
 const isFirstCompleted = (index: number) =>
-  lanes.value[index].group === 'completed' && (index === 0 || lanes.value[index - 1].group !== 'completed')
+  scopedLanes.value[index].group === 'completed' && (index === 0 || scopedLanes.value[index - 1].group !== 'completed')
 
 // Raias recolhidas (lembradas por projeto) + seção de concluídas recolhida por padrão.
-const collapsed = ref<Set<string>>(new Set(JSON.parse(localStorage.getItem(LANES_KEY) ?? '[]') as string[]))
+function savedCollapsed(): string[] {
+  try { const value: unknown = JSON.parse(localStorage.getItem(LANES_KEY) ?? '[]'); return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [] } catch { return [] }
+}
+const collapsed = ref<Set<string>>(new Set(savedCollapsed()))
 const completedCollapsed = ref(true)
 
 function toggleLane(key: string) {
   const set = new Set(collapsed.value)
   set.has(key) ? set.delete(key) : set.add(key)
   collapsed.value = set
-  localStorage.setItem(LANES_KEY, JSON.stringify([...set]))
+  try { localStorage.setItem(LANES_KEY, JSON.stringify([...set])) } catch { /* O quadro segue utilizável sem armazenamento local. */ }
 }
 
 function laneCount(lane: Lane): number {
@@ -105,60 +140,43 @@ const SPRINT_STATUS: Record<SprintStatus, { label: string; class: string }> = {
 }
 
 // --- Filtros (no cliente) ---
-const search = ref('')
-const assigneeFilter = ref<string>('')
-const priorityFilter = ref<string>('')
-const flagFilter = ref<string>('')
-
-const assigneeOptions = computed<SelectOption[]>(() => [
-  { value: '', label: 'Responsável: todos' },
-  { value: 'none', label: 'Sem responsável' },
-  ...meta.assignees.map((u) => ({ value: u.uuid, label: u.name })),
-])
-const priorityOptions = computed<SelectOption[]>(() => [
-  { value: '', label: 'Prioridade: todas' },
-  ...meta.priorities.map((p) => ({ value: p.slug, label: p.name })),
-])
-const flagOptions = computed<SelectOption[]>(() => [
-  { value: '', label: 'Flag: todas' },
-  ...meta.flags.map((f) => ({ value: f.uuid, label: f.name })),
-])
-
-const filtersActive = computed(() => !!(search.value || assigneeFilter.value || priorityFilter.value || flagFilter.value))
-
-function matches(card: Card): boolean {
-  if (search.value) {
-    const q = search.value.toLowerCase()
-    if (!`${card.title} ${card.description ?? ''}`.toLowerCase().includes(q)) return false
-  }
-  if (assigneeFilter.value === 'none' && card.assignee) return false
-  if (assigneeFilter.value && assigneeFilter.value !== 'none' && card.assignee?.uuid !== assigneeFilter.value) return false
-  if (priorityFilter.value && card.priority !== priorityFilter.value) return false
-  if (flagFilter.value && !card.flags.some((f) => f.uuid === flagFilter.value)) return false
-  return true
-}
+const filters = ref<BoardFilters>({ search: '', assignee: '', priority: '', flag: '', column: '' })
+const filtersActive = computed(() => hasCardFilters(filters.value))
+const canDragCards = computed(() => !filtersActive.value && sort.value === 'position')
 
 function visibleCards(cards: Card[]): Card[] {
-  return filtersActive.value ? cards.filter(matches) : cards
+  return selectBoardCards(cards, filters.value, sort.value)
 }
 
+const tableLanes = computed<TableLane[]>(() => scopedLanes.value.map((lane) => ({
+  key: lane.key,
+  sprint: lane.sprint,
+  cards: visibleCards(columns.value.flatMap((column) => lane.cells[column.uuid] ?? [])),
+})))
+const visibleCount = computed(() => tableLanes.value.reduce((count, lane) => count + lane.cards.length, 0))
+const metricsScope = computed(() => scope.value === 'active' ? activeSprint.value?.uuid ?? 'all' : scope.value)
+
 function clearFilters() {
-  search.value = ''
-  assigneeFilter.value = ''
-  priorityFilter.value = ''
-  flagFilter.value = ''
+  filters.value = { search: '', assignee: '', priority: '', flag: '', column: '' }
+  sort.value = 'position'
 }
 
 // --- Carregamento (sempre todas as sprints: as raias fazem o recorte) ---
+let loadSequence = 0
+let disposed = false
 async function loadBoard() {
+  const sequence = ++loadSequence
   const { data } = await api.get<BoardResponse>(`/projects/${projectUuid}/board`, { params: { sprint: 'all' } })
+  if (disposed || sequence !== loadSequence) return
   project.value = data.data
   columns.value = (data.data.columns ?? [])
     .slice()
     .sort((a, b) => a.position - b.position)
     .map((c) => ({ ...c, cards: (c.cards ?? []).slice().sort((x, y) => x.position - y.position) }))
   sprints.value = data.sprints ?? []
+  if (!['all', 'active', 'backlog'].includes(scope.value) && !sprints.value.some((s) => s.uuid === scope.value)) scope.value = 'all'
   buildLanes()
+  metricsRevision.value++
 }
 
 async function load() {
@@ -174,11 +192,49 @@ async function load() {
 }
 
 async function reload() {
+  refreshing.value = true
   try {
     await loadBoard()
   } catch (e) {
     toast.error(errorMessage(e, 'Falha ao atualizar o quadro.'))
+  } finally {
+    refreshing.value = false
   }
+}
+
+/** Aplica a resposta confirmada antes do GET: as duas visões permanecem iguais
+ * mesmo se a atualização complementar falhar. Mantém as posições por célula. */
+function mergeConfirmedCard(card: Card) {
+  loadSequence++
+  const destination = lanes.value.find((lane) => lane.key === (card.sprint_uuid ?? 'backlog'))
+  if (!destination || !destination.cells[card.board_column_uuid]) return
+  for (const lane of lanes.value) {
+    for (const column of columns.value) {
+      lane.cells[column.uuid] = (lane.cells[column.uuid] ?? []).filter((item) => item.uuid !== card.uuid)
+    }
+  }
+  const cell = destination.cells[card.board_column_uuid]!
+  cell.splice(Math.max(0, Math.min(card.position, cell.length)), 0, card)
+  for (const lane of lanes.value) {
+    for (const cell of Object.values(lane.cells)) cell.forEach((item, position) => { item.position = position })
+  }
+  for (const column of columns.value) column.cards = lanes.value.flatMap((lane) => lane.cells[column.uuid] ?? [])
+  metricsRevision.value++
+}
+
+async function onTableUpdated(card: Card) {
+  mergeConfirmedCard(card)
+  await reload()
+}
+
+function createInSprint(sprintUuid: string | null) {
+  const column = columns.value[0]
+  if (column) openCreateCard(column, sprintUuid)
+}
+
+function createFromToolbar() {
+  const sprintUuid = scope.value === 'backlog' ? null : scope.value === 'all' || scope.value === 'active' ? activeSprint.value?.uuid ?? null : scope.value
+  createInSprint(sprintUuid)
 }
 
 // --- Drag de cards: soltar noutra raia muda a sprint; noutra célula, a coluna ---
@@ -194,7 +250,7 @@ async function onCardChange(evt: any, column: BoardColumn, lane: Lane) {
       sprint_uuid: lane.sprint?.uuid ?? null,
       position,
     })
-    Object.assign(card, data.data)
+    mergeConfirmedCard(data.data)
   } catch (e) {
     if (isAxiosError(e) && e.response?.status === 422) {
       const msg = (e.response.data as { errors?: Record<string, string[]> }).errors?.board_column_uuid?.[0]
@@ -264,7 +320,6 @@ const createSprintUuid = ref<string | null>(null)
 const columnModalOpen = ref(false)
 const editingColumn = ref<BoardColumn | null>(null)
 const sprintsOpen = ref(false)
-const metricsOpen = ref(false)
 const deletingCard = ref<Card | null>(null)
 const deletingColumn = ref<BoardColumn | null>(null)
 const deletingBusy = ref(false)
@@ -381,16 +436,20 @@ function findCard(uuid: string): Card | undefined {
 async function openCardFromQuery() {
   const uuid = route.query.card
   if (typeof uuid !== 'string' || !uuid) return
+  const path = route.path
+  const isCurrent = () => !disposed && route.path === path && route.params.uuid === projectUuid && route.query.card === uuid
   let card = findCard(uuid)
   if (!card) {
     try {
       const { data } = await api.get<Wrapped<Card>>(`/cards/${uuid}`)
       card = data.data
     } catch {
-      toast.warning('Card não encontrado.')
+      if (isCurrent()) toast.warning('Card não encontrado.')
     }
   }
-  if (card) openEditCard(card)
+  if (!isCurrent()) return
+  if (card && card.project_id === project.value?.id) openEditCard(card)
+  else if (card) toast.warning('Esta tarefa pertence a outro projeto.')
   await router.replace({ query: { ...route.query, card: undefined } })
 }
 
@@ -432,6 +491,7 @@ function subscribeRealtime() {
 }
 
 onBeforeUnmount(() => {
+  disposed = true
   if (reloadTimer) clearTimeout(reloadTimer)
   getEcho()?.leave(channelName)
   window.removeEventListener('mousemove', onPanMove)
@@ -440,6 +500,7 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
   await load()
+  if (disposed) return
   subscribeRealtime()
   await openCardFromQuery()
 })
@@ -447,61 +508,55 @@ onMounted(async () => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <!-- Cabeçalho -->
-    <div class="mb-3 flex flex-wrap items-center gap-3">
-      <RouterLink :to="{ name: 'projects' }" class="rounded-lg p-1.5 text-subtle hover:bg-surface-2 hover:text-content" aria-label="Voltar aos projetos">
-        <AppIcon name="chevronLeft" class="h-5 w-5" />
-      </RouterLink>
-      <img v-if="project?.logo_url" :src="project.logo_url" alt="" class="h-9 w-9 rounded-xl border border-border object-cover" />
-      <span v-else-if="project" class="h-9 w-2 rounded-full" :style="{ backgroundColor: project.color }" />
-      <div class="min-w-0">
-        <p class="text-[10px] font-semibold uppercase tracking-[0.18em] text-moss">FlowTree</p>
-        <h1 class="truncate text-xl font-extrabold leading-tight text-content">{{ project?.name ?? 'Quadro' }}</h1>
+    <header class="shrink-0">
+      <div class="mb-2 flex items-center gap-2 text-sm text-muted sm:mb-4">
+        <RouterLink :to="{ name: 'projects' }" class="hover:text-content">Projetos</RouterLink>
+        <span aria-hidden="true">/</span><span class="truncate">{{ project?.name ?? 'Carregando…' }}</span>
       </div>
-      <span v-if="!loading" class="hidden text-xs text-subtle sm:inline">{{ totalCards }} cards</span>
-      <span v-if="activeSprint" class="badge gap-1 bg-brand-100 text-brand-700 dark:bg-brand-900/50 dark:text-brand-100">
-        <AppIcon name="flag" class="h-3 w-3" />
-        {{ activeSprint.name }}
-      </span>
-
-      <div class="ml-auto flex items-center gap-3">
-        <PresenceAvatars :members="presence" />
-        <button class="btn-secondary px-3 py-1.5" @click="metricsOpen = true">
-          <AppIcon name="chart" class="h-4 w-4" />
-          <span class="hidden sm:inline">Métricas</span>
-        </button>
-        <button class="btn-secondary px-3 py-1.5" @click="openCreateColumn">
-          <AppIcon name="columns" class="h-4 w-4" />
-          <span class="hidden sm:inline">Nova coluna</span>
-        </button>
-        <button class="btn-primary px-3 py-1.5" @click="sprintsOpen = true">
-          <AppIcon name="flag" class="h-4 w-4" />
-          <span class="hidden sm:inline">Sprints</span>
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+        <img v-if="project?.logo_url" :src="project.logo_url" alt="" class="h-10 w-10 rounded-lg border border-border object-cover" />
+        <span v-else-if="project" class="h-9 w-1 rounded-full" :style="{ backgroundColor: project.color }" />
+        <h1 class="text-xl font-bold tracking-tight text-content sm:text-2xl">Tarefas</h1>
+        <span v-if="project?.is_archived" class="badge bg-surface-2 text-muted">Projeto arquivado</span>
+        <div class="ml-auto flex flex-wrap items-center gap-2">
+          <PresenceAvatars :members="presence" />
+          <button class="btn-secondary" :disabled="loading || !!error" aria-label="Nova coluna" title="Nova coluna" @click="openCreateColumn"><AppIcon name="columns" class="h-4 w-4" /><span class="hidden sm:inline">Nova coluna</span></button>
+          <button class="btn-secondary" :disabled="loading || !!error" @click="sprintsOpen = true"><AppIcon name="flag" class="h-4 w-4" /> Sprints</button>
+        </div>
+      </div>
+      <p v-if="project?.description" class="mt-2 line-clamp-1 text-sm text-muted sm:line-clamp-2" :title="project.description">{{ project.description }}</p>
+      <div class="mt-3 flex items-center gap-5 border-b border-border sm:mt-5" aria-label="Visualizações do projeto">
+        <button v-for="tab in ([{ key: 'table', label: 'Tabela', icon: 'columns' }, { key: 'kanban', label: 'Kanban', icon: 'board' }, { key: 'metrics', label: 'Métricas', icon: 'chart' }] as const)" :key="tab.key" class="flex min-h-10 items-center gap-2 border-b-2 px-1 pb-3 text-sm font-medium transition" :class="view === tab.key ? 'border-brand-500 text-content' : 'border-transparent text-muted hover:text-content'" :aria-pressed="view === tab.key" @click="view = tab.key">
+          <AppIcon :name="tab.icon" class="h-4 w-4" /> {{ tab.label }}
         </button>
       </div>
-    </div>
+    </header>
 
-    <!-- Toolbar: busca + filtros -->
-    <div v-if="!loading" class="mb-3 flex flex-wrap items-center gap-2">
-      <label class="relative">
-        <AppIcon name="search" class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" />
-        <input v-model="search" type="search" placeholder="Buscar tarefas…" class="input w-48 py-1.5 pl-8 text-xs" aria-label="Buscar tarefas" />
-      </label>
-      <AppSelect v-model="assigneeFilter" :options="assigneeOptions" size="sm" aria-label="Filtrar por responsável" class="w-44" />
-      <AppSelect v-model="priorityFilter" :options="priorityOptions" size="sm" aria-label="Filtrar por prioridade" class="w-40" />
-      <AppSelect v-model="flagFilter" :options="flagOptions" size="sm" aria-label="Filtrar por flag" class="w-36" />
-      <button v-if="filtersActive" class="btn-ghost px-2 py-1 text-xs" @click="clearFilters">
-        <AppIcon name="close" class="h-3.5 w-3.5" />
-        Limpar
-      </button>
-      <span v-if="filtersActive" class="text-[11px] text-subtle">(arrastar desativado ao filtrar)</span>
-    </div>
+    <BoardToolbar v-if="!loading && !error" v-model:filters="filters" v-model:sort="sort" v-model:scope="scope" v-model:visible-fields="visibleFields" :sprints="sprints" :columns="columns" :view="view" :filtered="filtersActive" :can-create="!!columns.length" :refreshing="refreshing" @create="createFromToolbar" @clear="clearFilters" @refresh="reload" />
 
-    <p v-if="loading" class="text-sm text-muted">Carregando quadro…</p>
-    <p v-else-if="error" class="rounded-xl bg-red-100 px-3 py-2 text-sm text-red-800 dark:bg-red-900/40 dark:text-red-200">{{ error }}</p>
+    <p v-if="loading" class="py-8 text-sm text-muted" role="status">Carregando tarefas…</p>
+    <div v-else-if="error" class="my-5 rounded-lg bg-red-100 p-4 text-sm text-red-800 dark:bg-red-900/40 dark:text-red-200" role="alert">
+      <p>{{ error }}</p><button class="mt-3 underline" @click="load">Tentar novamente</button>
+    </div>
+    <div v-else-if="scope === 'active' && !activeSprint" class="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-center">
+      <AppIcon name="flag" class="h-8 w-8 text-muted" /><p class="font-semibold">Nenhuma sprint ativa</p>
+      <p class="text-sm text-muted">Ative uma sprint para acompanhar as tarefas deste ciclo.</p><button class="btn-secondary" @click="sprintsOpen = true">Gerenciar sprints</button>
+    </div>
+    <div v-else-if="view === 'metrics'" class="min-h-0 flex-1 overflow-auto py-6">
+      <p class="mb-5 text-sm text-muted">Indicadores de fluxo para o escopo de sprint selecionado.</p>
+      <MetricsModal :key="metricsRevision" :project-uuid="projectUuid" :sprints="sprints" :initial-scope="metricsScope" embedded />
+    </div>
+    <div v-else-if="view === 'table'" class="min-h-0 flex-1 overflow-auto py-3 sm:py-5">
+      <p class="mb-4 text-sm text-muted" aria-live="polite">{{ visibleCount }} de {{ totalCards }} tarefas no projeto</p>
+      <div v-if="filtersActive && !visibleCount" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 p-4 text-sm text-muted">
+        Nenhuma tarefa corresponde aos filtros.<button class="font-semibold text-content underline" @click="clearFilters">Limpar filtros</button>
+      </div>
+      <SprintTableView :lanes="tableLanes" :columns="columns" :visible-fields="visibleFields" @open="openEditCard" @create="createInSprint" @updated="onTableUpdated" @refresh="reload" />
+    </div>
 
     <!-- Quadro: raias (sprints) empilhadas sobre as mesmas colunas -->
-    <div v-else ref="boardEl" class="board-pan min-h-0 flex-1 overflow-auto overscroll-contain pb-2" @mousedown="onPanStart">
+    <div v-else ref="boardEl" class="board-pan min-h-0 flex-1 overflow-auto overscroll-contain py-4" @mousedown="onPanStart">
+      <p v-if="!canDragCards" class="mb-3 text-sm text-muted">{{ visibleCount }} tarefas. Limpe os filtros e use a ordem do quadro para arrastar.</p>
       <div class="min-w-max">
         <!-- Cabeçalho das colunas: fixo no topo, arrastável para reordenar -->
         <draggable
@@ -551,7 +606,7 @@ onMounted(async () => {
         </draggable>
 
         <!-- Uma raia por sprint (+ Backlog + seção de concluídas) -->
-        <template v-for="(lane, index) in lanes" :key="lane.key">
+        <template v-for="(lane, index) in scopedLanes" :key="lane.key">
           <!-- Divisória da seção "Sprints concluídas" -->
           <button
             v-if="isFirstCompleted(index)"
@@ -564,7 +619,7 @@ onMounted(async () => {
           </button>
 
           <section
-            v-show="lane.group !== 'completed' || !completedCollapsed"
+            v-show="lane.group !== 'completed' || !completedCollapsed || scope !== 'all'"
             class="mb-3 rounded-2xl border border-border bg-surface/70 p-2 shadow-sm backdrop-blur"
             :class="{ 'opacity-75': lane.group === 'completed', 'ring-1 ring-brand-400/40': lane.sprint?.status === 'active' }"
           >
@@ -627,7 +682,7 @@ onMounted(async () => {
             <div v-if="!collapsed.has(lane.key)" class="mt-1 flex gap-3">
               <div v-for="column in columns" :key="column.uuid" class="w-[300px] shrink-0">
                 <draggable
-                  v-if="!filtersActive"
+                  v-if="canDragCards"
                   v-model="lane.cells[column.uuid]"
                   :group="{ name: 'cards' }"
                   item-key="uuid"
@@ -662,7 +717,7 @@ onMounted(async () => {
                 </div>
 
                 <button
-                  v-if="!filtersActive && lane.group !== 'completed'"
+                  v-if="lane.group !== 'completed'"
                   class="mt-1 flex w-full items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-subtle hover:bg-surface-2 hover:text-content"
                   @click="openCreateCard(column, lane.sprint?.uuid ?? null)"
                 >
@@ -678,6 +733,7 @@ onMounted(async () => {
 
     <CardModal
       v-if="cardModalOpen"
+      :key="editingCard?.uuid ?? 'new'"
       :project-uuid="projectUuid"
       :columns="columns"
       :sprints="sprints"
@@ -698,8 +754,6 @@ onMounted(async () => {
     />
 
     <SprintManagerModal v-if="sprintsOpen" :project-uuid="projectUuid" :sprints="sprints" @close="sprintsOpen = false" @changed="reload" />
-
-    <MetricsModal v-if="metricsOpen" :project-uuid="projectUuid" :sprints="sprints" initial-scope="all" @close="metricsOpen = false" />
 
     <ConfirmDialog
       v-if="deletingCard"

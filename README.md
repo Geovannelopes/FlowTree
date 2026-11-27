@@ -141,10 +141,24 @@ cd app && npm install && npm run dev   # :5173 (ajuste VITE_API_PROXY_TARGET=htt
 
 - Fluxo: `routes/api.php` → `Http/Controllers/{Domínio}` (FormRequest) → `Services/{Domínio}` →
   `Repositories/{Domínio}` com `DTOs/{Domínio}`. Ver `PRD.md` e `.claude/skills/backend`.
-- Testes: `cd api && php artisan test` (sqlite em memória) ou `docker exec flowtree-api php artisan test`.
+- Testes: em `api/`, execute `php vendor/bin/phpunit tests/Feature` (SQLite em memória); no contêiner da API, use o mesmo comando no diretório da aplicação.
 - Swagger: `api/docs/swagger/api.yaml` (YAML único). Requisições de exemplo: `api/requests/*.http`.
 
 ## Frontend (`app/`)
+
+### FlowTree 2.0 — primeira entrega (`Flow-2.0`)
+
+- Layout claro com navegação por projetos, favoritos locais por usuário e tema escuro.
+- Abas Tabela, Kanban e Métricas no mesmo projeto; filtros compartilhados e escopo por sprint.
+- Tabela agrupada por sprint/backlog com edição de título, responsável, status, prioridade, prazo e etiquetas usando a API existente.
+- Ordenação visual e escolha de campos da tabela. Visualização, ordenação e campos visíveis são lembrados por usuário/projeto neste navegador.
+- Painel lateral de tarefa com detalhes, comentários, anexos e atividade; a navegação entre projetos por notificação recarrega o quadro correto.
+- No celular, filtros adicionais ficam no botão **Filtros**. No Kanban, arrastar fica desativado enquanto há filtros de cards ou ordenação diferente da ordem do quadro.
+
+Não são necessárias novas migrations para esta entrega. O status da tabela corresponde à coluna do Kanban.
+
+Verificação do frontend (Node 22.18+): `cd app`, `npm ci`, `npm test` e `npm run build`.
+Os testes verificam busca, combinação de filtros, ordenação sem mutar o quadro e destinos de navegação por permissão.
 
 | Caminho                | Papel                                                         |
 |------------------------|---------------------------------------------------------------|

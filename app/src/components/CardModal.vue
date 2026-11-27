@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useMetaStore } from '@/stores/meta'
@@ -10,7 +10,6 @@ import AppModal from '@/components/AppModal.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppSelect, { type SelectOption } from '@/components/AppSelect.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
-import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const props = defineProps<{
   projectUuid: string
@@ -28,11 +27,25 @@ const toast = useToastStore()
 
 type Tab = 'details' | 'comments' | 'attachments' | 'activity'
 const tab = ref<Tab>('details')
+const tabs: [Tab, string][] = [['details', 'Detalhes'], ['comments', 'Comentários'], ['attachments', 'Anexos'], ['activity', 'Atividade']]
 const isEdit = computed(() => !!props.card)
+
+async function navigateTabs(event: KeyboardEvent) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const index = tabs.findIndex(([key]) => key === tab.value)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+  tab.value = tabs[next][0]
+  await nextTick()
+  document.getElementById(`task-tab-${tab.value}`)?.focus()
+}
 
 // Card completo (com comentários/anexos/movimentos) carregado ao abrir em edição.
 const full = ref<Card | null>(null)
 const loadingFull = ref(false)
+const loadFullError = ref('')
+let fullRequest = 0
 
 const title = ref(props.card?.title ?? '')
 const description = ref(props.card?.description ?? '')
@@ -66,14 +79,17 @@ function toggleFlag(uuid: string) {
 
 async function loadFull() {
   if (!props.card) return
+  const uuid = props.card.uuid
+  const request = ++fullRequest
   loadingFull.value = true
+  loadFullError.value = ''
   try {
-    const { data } = await api.get<Wrapped<Card>>(`/cards/${props.card.uuid}`)
-    full.value = data.data
+    const { data } = await api.get<Wrapped<Card>>(`/cards/${uuid}`)
+    if (request === fullRequest && props.card?.uuid === uuid) full.value = data.data
   } catch (e) {
-    toast.error(errorMessage(e, 'Falha ao carregar o card.'))
+    if (request === fullRequest) loadFullError.value = errorMessage(e, 'Falha ao carregar os detalhes da tarefa.')
   } finally {
-    loadingFull.value = false
+    if (request === fullRequest) loadingFull.value = false
   }
 }
 
@@ -93,11 +109,11 @@ async function submit() {
   try {
     if (isEdit.value) await api.put(`/cards/${props.card!.uuid}`, payload)
     else await api.post(`/projects/${props.projectUuid}/cards`, payload)
-    toast.success(isEdit.value ? 'Card atualizado.' : 'Card criado.')
+    toast.success(isEdit.value ? 'Tarefa atualizada.' : 'Tarefa criada.')
     emit('saved')
   } catch (e) {
     errors.value = fieldErrors(e)
-    toast.error(errorMessage(e, 'Falha ao salvar o card.'))
+    toast.error(errorMessage(e, 'Falha ao salvar a tarefa.'))
   } finally {
     saving.value = false
   }
@@ -108,10 +124,10 @@ async function confirmDelete() {
   deletingBusy.value = true
   try {
     await api.delete(`/cards/${props.card.uuid}`)
-    toast.success('Card excluído.')
+    toast.success('Tarefa excluída.')
     emit('saved')
   } catch (e) {
-    toast.error(errorMessage(e, 'Falha ao excluir o card.'))
+    toast.error(errorMessage(e, 'Falha ao excluir a tarefa.'))
   } finally {
     deletingBusy.value = false
     deleting.value = false
@@ -205,20 +221,47 @@ async function removeAttachment(a: Attachment) {
   }
 }
 
-onMounted(loadFull)
+// A troca do item selecionado não deve manter formulário ou atividade do anterior.
+watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaultSprintUuid ?? ''}`, () => {
+  fullRequest++
+  full.value = null
+  loadingFull.value = false
+  loadFullError.value = ''
+  tab.value = 'details'
+  title.value = props.card?.title ?? ''
+  description.value = props.card?.description ?? ''
+  columnUuid.value = props.card?.board_column_uuid ?? props.defaultColumnUuid
+  sprintUuid.value = props.card?.sprint_uuid ?? props.defaultSprintUuid ?? ''
+  assigneeUuid.value = props.card?.assignee?.uuid ?? ''
+  priority.value = props.card?.priority ?? 'medium'
+  dueDate.value = props.card?.due_date ?? ''
+  flagUuids.value = (props.card?.flags ?? []).map((flag) => flag.uuid)
+  errors.value = {}
+  commentBody.value = ''
+  editingComment.value = null
+  editingBody.value = ''
+  deleting.value = false
+  void loadFull()
+}, { immediate: true })
 </script>
 
 <template>
-  <AppModal :title="isEdit ? 'Editar card' : 'Novo card'" :subtitle="isEdit ? `Criado ${card?.created_at ? timeAgo(card.created_at) : ''}` : undefined" size="lg" @close="emit('close')">
+  <AppModal :title="isEdit ? (card?.title ?? 'Tarefa') : 'Nova tarefa'" :subtitle="card?.created_at ? `Criada ${timeAgo(card.created_at)}` : undefined" variant="drawer" size="lg" @close="emit('close')">
     <!-- Abas (só em edição) -->
-    <div v-if="isEdit" class="mb-4 flex gap-1 rounded-full bg-surface-2 p-1 text-sm">
+    <div v-if="isEdit" class="mb-5 flex flex-wrap gap-1 border-b border-border text-sm" role="tablist" aria-label="Informações da tarefa">
       <button
-        v-for="t in ([['details', 'Detalhes'], ['comments', 'Comentários'], ['attachments', 'Anexos'], ['activity', 'Atividade']] as [Tab, string][])"
+        v-for="t in tabs"
         :key="t[0]"
         type="button"
-        class="flex-1 rounded-full px-3 py-1.5 font-medium transition"
-        :class="tab === t[0] ? 'bg-surface text-content shadow-sm' : 'text-muted hover:text-content'"
+        :id="`task-tab-${t[0]}`"
+        role="tab"
+        :aria-selected="tab === t[0]"
+        :aria-controls="`task-panel-${t[0]}`"
+        :tabindex="tab === t[0] ? 0 : -1"
+        class="min-h-10 flex-1 border-b-2 px-2 py-2 font-medium transition"
+        :class="tab === t[0] ? 'border-brand-500 text-content' : 'border-transparent text-muted hover:bg-surface-2 hover:text-content'"
         @click="tab = t[0]"
+        @keydown="navigateTabs"
       >
         {{ t[1] }}
         <span v-if="t[0] === 'comments' && full?.comments?.length" class="ml-1 text-xs text-subtle">{{ full.comments.length }}</span>
@@ -226,8 +269,14 @@ onMounted(loadFull)
       </button>
     </div>
 
+    <div v-if="loadFullError" role="alert" class="mb-4 rounded-lg bg-red-100 p-3 text-sm text-red-800 dark:bg-red-900/40 dark:text-red-200">
+      <p>{{ loadFullError }}</p>
+      <button type="button" class="mt-2 font-semibold underline" @click="loadFull">Tentar novamente</button>
+    </div>
+
     <!-- Detalhes -->
     <form v-show="tab === 'details'" id="card-form" class="space-y-4" @submit.prevent="submit">
+      <div id="task-panel-details" role="tabpanel" :aria-labelledby="isEdit ? 'task-tab-details' : undefined" class="space-y-4">
       <div>
         <label class="label" for="k-title">Título</label>
         <input id="k-title" v-model="title" class="input" required maxlength="255" autofocus placeholder="O que precisa ser feito?" />
@@ -239,8 +288,8 @@ onMounted(loadFull)
       </div>
       <div class="grid gap-4 sm:grid-cols-2">
         <div>
-          <label class="label">Coluna</label>
-          <AppSelect v-model="columnUuid" :options="columnOptions" aria-label="Coluna" />
+          <label class="label">Status</label>
+          <AppSelect v-model="columnUuid" :options="columnOptions" aria-label="Status" />
           <p v-if="errors.board_column_uuid" class="mt-1 text-xs text-red-700">{{ errors.board_column_uuid }}</p>
         </div>
         <div>
@@ -261,13 +310,13 @@ onMounted(loadFull)
           <p v-if="errors.due_date" class="mt-1 text-xs text-red-700">{{ errors.due_date }}</p>
         </div>
         <div>
-          <label class="label">Flags</label>
+          <label class="label">Etiquetas</label>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="f in meta.flags"
               :key="f.uuid"
               type="button"
-              class="badge border transition"
+              class="min-h-9 rounded-md border px-2.5 py-1.5 text-sm font-medium transition"
               :class="flagUuids.includes(f.uuid) ? 'border-transparent text-white' : 'border-border bg-surface text-muted hover:text-content'"
               :style="flagUuids.includes(f.uuid) ? { backgroundColor: f.color } : {}"
               :aria-pressed="flagUuids.includes(f.uuid)"
@@ -275,7 +324,7 @@ onMounted(loadFull)
             >
               {{ f.name }}
             </button>
-            <span v-if="!meta.flags.length" class="text-xs text-subtle">Nenhuma flag cadastrada.</span>
+            <span v-if="!meta.flags.length" class="text-sm text-muted">Nenhuma etiqueta cadastrada.</span>
           </div>
         </div>
       </div>
@@ -283,14 +332,15 @@ onMounted(loadFull)
         <AppIcon name="check" class="h-3.5 w-3.5" />
         Concluído em {{ formatDateTime(full.completed_at) }}
       </p>
+      </div>
     </form>
 
     <!-- Comentários -->
-    <div v-if="tab === 'comments'" class="space-y-4">
+    <div v-if="tab === 'comments'" id="task-panel-comments" role="tabpanel" aria-labelledby="task-tab-comments" class="space-y-4">
       <form class="flex gap-2" @submit.prevent="sendComment">
         <UserAvatar v-if="auth.user" :name="auth.user.name" :src="auth.user.avatar_url" :size="32" />
         <div class="flex-1">
-          <textarea v-model="commentBody" class="input min-h-[72px]" rows="2" placeholder="Escreva um comentário…" @keydown.ctrl.enter.prevent="sendComment" @keydown.meta.enter.prevent="sendComment" />
+          <textarea v-model="commentBody" aria-label="Novo comentário" class="input min-h-[72px]" rows="2" placeholder="Escreva um comentário…" @keydown.ctrl.enter.prevent="sendComment" @keydown.meta.enter.prevent="sendComment" />
           <div class="mt-2 flex justify-end">
             <button type="submit" class="btn-primary px-3 py-1.5" :disabled="sendingComment || !commentBody.trim()">
               {{ sendingComment ? 'Enviando…' : 'Comentar' }}
@@ -300,8 +350,8 @@ onMounted(loadFull)
       </form>
 
       <p v-if="loadingFull" class="text-sm text-muted">Carregando…</p>
-      <p v-else-if="!full?.comments?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Nenhum comentário ainda.</p>
-      <ul v-else class="space-y-3">
+      <p v-else-if="!loadFullError && !full?.comments?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Nenhum comentário ainda.</p>
+      <ul v-else-if="full?.comments?.length" class="space-y-3">
         <li v-for="c in full.comments" :key="c.uuid" class="flex gap-2">
           <UserAvatar :name="c.user?.name ?? 'Usuário'" :src="c.user?.avatar_url" :size="32" />
           <div class="min-w-0 flex-1 rounded-2xl bg-surface-2 px-3.5 py-2.5">
@@ -318,7 +368,7 @@ onMounted(loadFull)
               </span>
             </div>
             <div v-if="editingComment?.uuid === c.uuid" class="mt-2">
-              <textarea v-model="editingBody" class="input" rows="2" />
+              <textarea v-model="editingBody" aria-label="Editar comentário" class="input" rows="2" />
               <div class="mt-1.5 flex justify-end gap-1">
                 <button type="button" class="btn-ghost px-2 py-1 text-xs" @click="editingComment = null">Cancelar</button>
                 <button type="button" class="btn-primary px-2 py-1 text-xs" @click="saveComment">Salvar</button>
@@ -331,7 +381,7 @@ onMounted(loadFull)
     </div>
 
     <!-- Anexos -->
-    <div v-if="tab === 'attachments'" class="space-y-4">
+    <div v-if="tab === 'attachments'" id="task-panel-attachments" role="tabpanel" aria-labelledby="task-tab-attachments" class="space-y-4">
       <label
         class="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 border-dashed border-border px-4 py-6 text-center text-sm text-muted hover:border-brand-400 hover:text-content"
         for="k-file"
@@ -342,8 +392,8 @@ onMounted(loadFull)
       </label>
 
       <p v-if="loadingFull" class="text-sm text-muted">Carregando…</p>
-      <p v-else-if="!full?.attachments?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Nenhum anexo.</p>
-      <ul v-else class="grid gap-2 sm:grid-cols-2">
+      <p v-else-if="!loadFullError && !full?.attachments?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Nenhum anexo.</p>
+      <ul v-else-if="full?.attachments?.length" class="grid gap-2 sm:grid-cols-2">
         <li v-for="a in full.attachments" :key="a.uuid" class="flex items-center gap-3 rounded-2xl border border-border p-2.5">
           <a :href="a.url ?? '#'" target="_blank" rel="noopener" class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface-2 text-subtle">
             <img v-if="isImage(a) && a.url" :src="a.url" :alt="a.filename" class="h-full w-full object-cover" />
@@ -361,10 +411,10 @@ onMounted(loadFull)
     </div>
 
     <!-- Atividade -->
-    <div v-if="tab === 'activity'">
+    <div v-if="tab === 'activity'" id="task-panel-activity" role="tabpanel" aria-labelledby="task-tab-activity">
       <p v-if="loadingFull" class="text-sm text-muted">Carregando…</p>
-      <p v-else-if="!full?.movements?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Sem movimentações registradas.</p>
-      <ol v-else class="relative ml-3 space-y-4 border-l border-border pl-5">
+      <p v-else-if="!loadFullError && !full?.movements?.length" class="rounded-xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Sem movimentações registradas.</p>
+      <ol v-else-if="full?.movements?.length" class="relative ml-3 space-y-4 border-l border-border pl-5">
         <li v-for="m in full.movements" :key="m.id" class="relative text-sm">
           <span class="absolute -left-[27px] top-1 h-3 w-3 rounded-full ring-4 ring-surface" :style="{ backgroundColor: m.to_column.color }" />
           <p class="text-content">
@@ -389,18 +439,20 @@ onMounted(loadFull)
         Excluir
       </button>
       <button type="button" class="btn-secondary" @click="emit('close')">{{ tab === 'details' ? 'Cancelar' : 'Fechar' }}</button>
-      <button v-if="tab === 'details'" type="submit" form="card-form" class="btn-primary" :disabled="saving">{{ saving ? 'Salvando…' : isEdit ? 'Salvar' : 'Criar card' }}</button>
+      <button v-if="tab === 'details'" type="submit" form="card-form" class="btn-primary" :disabled="saving">{{ saving ? 'Salvando…' : isEdit ? 'Salvar alterações' : 'Criar tarefa' }}</button>
     </template>
   </AppModal>
 
-  <ConfirmDialog
+  <AppModal
     v-if="deleting"
-    title="Excluir card"
-    :message="`Excluir “${card?.title}”?`"
-    confirm-label="Excluir"
-    danger
-    :loading="deletingBusy"
-    @confirm="confirmDelete"
-    @cancel="deleting = false"
-  />
+    title="Excluir tarefa"
+    size="sm"
+    @close="deleting = false"
+  >
+    <p class="text-sm text-muted">Excluir “{{ card?.title }}”?</p>
+    <template #footer>
+      <button type="button" class="btn-secondary" :disabled="deletingBusy" @click="deleting = false">Cancelar</button>
+      <button type="button" class="btn-danger" :disabled="deletingBusy" @click="confirmDelete">{{ deletingBusy ? 'Excluindo…' : 'Excluir' }}</button>
+    </template>
+  </AppModal>
 </template>

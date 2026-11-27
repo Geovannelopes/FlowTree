@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useNotificationsStore } from '@/stores/notifications'
+import { errorMessage } from '@/lib/api'
 import { timeAgo } from '@/lib/format'
 import type { AppNotification } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
@@ -12,11 +13,30 @@ const emit = defineEmits<{ navigate: [] }>()
 const notifications = useNotificationsStore()
 const router = useRouter()
 const open = ref(false)
+const error = ref('')
 const root = ref<HTMLElement | null>(null)
+const trigger = ref<HTMLButtonElement | null>(null)
 
 async function toggle() {
   open.value = !open.value
-  if (open.value) await notifications.fetchList()
+  if (open.value) await load()
+}
+
+async function load() {
+  error.value = ''
+  try {
+    await notifications.fetchList()
+  } catch (e) {
+    error.value = errorMessage(e, 'Falha ao carregar as notificações.')
+  }
+}
+
+async function markAllRead() {
+  try {
+    await notifications.markAllRead()
+  } catch (e) {
+    error.value = errorMessage(e, 'Não foi possível marcar as notificações como lidas.')
+  }
 }
 
 function describe(n: AppNotification): string {
@@ -40,16 +60,31 @@ async function openNotification(n: AppNotification) {
 function onClickOutside(e: MouseEvent) {
   if (root.value && !root.value.contains(e.target as Node)) open.value = false
 }
-onMounted(() => document.addEventListener('mousedown', onClickOutside))
-onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) {
+    open.value = false
+    trigger.value?.focus()
+  }
+}
+onMounted(() => {
+  document.addEventListener('mousedown', onClickOutside)
+  document.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onClickOutside)
+  document.removeEventListener('keydown', onKey)
+})
 </script>
 
 <template>
   <div ref="root" class="relative">
     <button
-      class="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm text-brand-100/80 hover:bg-white/10 hover:text-white"
-      :class="{ 'justify-center': props.collapsed }"
+      ref="trigger"
+      class="flex min-h-9 items-center gap-3 rounded-md text-sm text-muted hover:bg-surface/60 hover:text-content"
+      :class="props.collapsed ? 'w-9 justify-center' : 'w-full px-3 py-2'"
       aria-label="Notificações"
+      :aria-expanded="open"
+      aria-controls="notification-popover"
       @click="toggle"
     >
       <span class="relative">
@@ -66,17 +101,21 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
 
     <div
       v-if="open"
-      class="panel absolute bottom-0 left-full z-50 ml-2 w-80 overflow-hidden text-content"
+      id="notification-popover"
+      class="panel fixed left-3 right-3 top-16 z-50 overflow-hidden text-content shadow-lg sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96"
+      role="region"
+      aria-label="Notificações recentes"
     >
       <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
         <span class="text-sm font-semibold">Notificações</span>
-        <button v-if="notifications.hasUnread" class="text-xs font-medium text-brand-500 hover:underline" @click="notifications.markAllRead()">
+        <button v-if="notifications.hasUnread" class="text-xs font-medium text-brand-500 hover:underline dark:text-brand-200" @click="markAllRead">
           Marcar todas como lidas
         </button>
       </div>
-      <div class="max-h-96 overflow-y-auto">
+      <div class="max-h-[min(60dvh,24rem)] overflow-y-auto">
+        <div v-if="error" class="space-y-2 px-4 py-4" role="alert"><p class="text-sm text-muted">{{ error }}</p><button class="text-sm font-semibold text-brand-500 hover:underline dark:text-brand-200" @click="load">Tentar novamente</button></div>
         <p v-if="notifications.loading && !notifications.items.length" class="px-4 py-6 text-center text-sm text-muted">Carregando…</p>
-        <p v-else-if="!notifications.items.length" class="px-4 py-6 text-center text-sm text-muted">Nenhuma notificação.</p>
+        <p v-else-if="!notifications.items.length && !error" class="px-4 py-6 text-center text-sm text-muted">Nenhuma notificação.</p>
         <button
           v-for="n in notifications.items"
           :key="n.id"

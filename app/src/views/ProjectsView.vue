@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import { useMetaStore } from '@/stores/meta'
 import { useToastStore } from '@/stores/toast'
+import { useProjectsStore } from '@/stores/projects'
 import { formatDate } from '@/lib/format'
 import type { Project, Wrapped } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
@@ -12,6 +13,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const meta = useMetaStore()
 const toast = useToastStore()
+const navigationProjects = useProjectsStore()
 
 const projects = ref<Project[]>([])
 const loading = ref(true)
@@ -36,6 +38,7 @@ async function load() {
   try {
     const { data } = await api.get<Wrapped<Project[]>>('/projects', { params: { archived: showArchived.value ? 1 : 0 } })
     projects.value = data.data
+    if (!showArchived.value) navigationProjects.replaceActive(data.data)
   } catch (e) {
     error.value = errorMessage(e, 'Falha ao carregar os projetos.')
   } finally {
@@ -60,7 +63,7 @@ async function openEdit(p: Project) {
 
 async function onSaved() {
   modalOpen.value = false
-  await load()
+  await Promise.all([load(), navigationProjects.load(true)])
 }
 
 async function confirmDelete() {
@@ -70,7 +73,7 @@ async function confirmDelete() {
     await api.delete(`/projects/${deleting.value.uuid}`)
     toast.success('Projeto excluído.')
     deleting.value = null
-    await load()
+    await Promise.all([load(), navigationProjects.load(true)])
   } catch (e) {
     toast.error(errorMessage(e, 'Falha ao excluir o projeto.'))
   } finally {
@@ -121,7 +124,7 @@ onMounted(async () => {
       <p class="text-base font-semibold text-content">
         {{ showArchived ? 'Nenhum projeto arquivado.' : 'Nenhum projeto ainda.' }}
       </p>
-      <p class="text-sm text-muted">Crie um projeto para montar o primeiro quadro Kanban.</p>
+      <p class="text-sm text-muted">{{ search ? 'Experimente outro nome na busca.' : 'Organize tarefas, acompanhe sprints e trabalhe com sua equipe.' }}</p>
       <button v-if="!showArchived" class="btn-primary" @click="openCreate">Criar projeto</button>
     </div>
 
@@ -159,11 +162,12 @@ onMounted(async () => {
           </div>
         </RouterLink>
 
-        <div class="absolute right-3 top-4 flex gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-          <button class="rounded-lg bg-surface/90 p-1.5 text-muted shadow hover:text-content" aria-label="Editar projeto" @click.prevent="openEdit(p)">
+        <div class="flex items-center gap-1 border-t border-border px-3 py-2">
+          <button v-if="!p.is_archived" class="mr-auto flex min-h-9 items-center gap-1.5 rounded-md px-2 text-sm hover:bg-surface-2" :class="navigationProjects.isFavorite(p.uuid) ? 'text-brand-500 dark:text-brand-200' : 'text-muted'" :aria-pressed="navigationProjects.isFavorite(p.uuid)" :aria-label="`${navigationProjects.isFavorite(p.uuid) ? 'Remover' : 'Adicionar'} ${p.name} ${navigationProjects.isFavorite(p.uuid) ? 'dos' : 'aos'} favoritos`" @click="navigationProjects.toggleFavorite(p.uuid)"><span aria-hidden="true">{{ navigationProjects.isFavorite(p.uuid) ? '★' : '☆' }}</span> Favorito</button>
+          <button class="flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-content" aria-label="Editar projeto" @click.prevent="openEdit(p)">
             <AppIcon name="edit" class="h-4 w-4" />
           </button>
-          <button class="rounded-lg bg-surface/90 p-1.5 text-muted shadow hover:text-red-700" aria-label="Excluir projeto" @click.prevent="deleting = p">
+          <button class="flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-red-700" aria-label="Excluir projeto" @click.prevent="deleting = p">
             <AppIcon name="trash" class="h-4 w-4" />
           </button>
         </div>

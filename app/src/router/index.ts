@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { defaultAuthenticatedPath } from '@/lib/navigation'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -58,7 +59,7 @@ router.beforeEach(async (to) => {
   if (!auth.ready) await auth.fetchMe()
 
   if (to.meta.public) {
-    return auth.isAuthenticated && to.name === 'login' ? { name: 'projects' } : true
+    return auth.isAuthenticated && to.name === 'login' ? defaultAuthenticatedPath(auth.hasModule) : true
   }
 
   if (!auth.isAuthenticated) {
@@ -67,7 +68,7 @@ router.beforeEach(async (to) => {
 
   const mod = to.meta.module as string | undefined
   if (mod && !auth.hasModule(mod)) {
-    return { name: 'projects' }
+    return defaultAuthenticatedPath(auth.hasModule)
   }
 
   return true

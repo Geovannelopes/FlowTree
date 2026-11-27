@@ -21,7 +21,7 @@ export interface NavGroup {
 export const navigation: NavGroup[] = [
   {
     key: 'tasks',
-    label: 'Kanban',
+    label: 'Trabalho',
     module: 'tasks',
     items: [{ label: 'Projetos', to: { name: 'projects' }, icon: 'projects', matchPrefix: '/projects' }],
   },

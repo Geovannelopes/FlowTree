@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage } from '@/lib/api'
+import { defaultAuthenticatedPath } from '@/lib/navigation'
 import AppIcon from '@/components/AppIcon.vue'
 
 const auth = useAuthStore()
@@ -21,7 +22,10 @@ async function submit() {
   error.value = ''
   try {
     await auth.login(email.value, password.value)
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/projects'
+    const requested = route.query.redirect
+    const redirect = typeof requested === 'string' && requested.startsWith('/') && !requested.startsWith('//')
+      ? requested
+      : defaultAuthenticatedPath(auth.hasModule)
     await router.push(redirect)
   } catch (e) {
     error.value = errorMessage(e, 'Não foi possível entrar.')

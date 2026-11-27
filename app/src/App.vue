@@ -14,6 +14,8 @@ const notifications = useNotificationsStore()
 
 // Login e telas públicas não usam o shell (sidebar).
 const useChrome = computed(() => auth.isAuthenticated && route.meta.public !== true)
+// Uma troca de projeto precisa renovar dados e canais; ?card= não remonta o quadro.
+const viewKey = computed(() => `${String(route.name ?? '')}:${String(route.params.uuid ?? '')}`)
 
 let notifChannel: string | null = null
 
@@ -51,9 +53,9 @@ watch(
 
 <template>
   <AppLayout v-if="useChrome">
-    <router-view />
+    <router-view :key="viewKey" />
   </AppLayout>
-  <router-view v-else />
+  <router-view v-else :key="viewKey" />
 
   <ToastHost />
 </template>

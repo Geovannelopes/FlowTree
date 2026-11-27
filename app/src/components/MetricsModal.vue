@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorMessage } from '@/lib/api'
 import type { Metrics, Sprint, SprintScope, Wrapped } from '@/types'
 import AppModal from '@/components/AppModal.vue'
@@ -7,13 +7,15 @@ import AppIcon, { type IconName } from '@/components/AppIcon.vue'
 import AppSelect, { type SelectOption } from '@/components/AppSelect.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 
-const props = defineProps<{ projectUuid: string; sprints: Sprint[]; initialScope: SprintScope }>()
+const props = withDefaults(defineProps<{ projectUuid: string; sprints: Sprint[]; initialScope: SprintScope; embedded?: boolean }>(), { embedded: false })
 const emit = defineEmits<{ close: [] }>()
 
 const scope = ref<string>(props.initialScope)
 const metrics = ref<Metrics | null>(null)
 const loading = ref(true)
 const error = ref('')
+let requestVersion = 0
+onBeforeUnmount(() => { requestVersion++ })
 
 const scopeOptions = computed<SelectOption[]>(() => [
   { value: 'all', label: 'Todo o projeto' },
@@ -22,18 +24,20 @@ const scopeOptions = computed<SelectOption[]>(() => [
 ])
 
 async function load() {
+  const version = ++requestVersion
   loading.value = true
   error.value = ''
   try {
     const { data } = await api.get<Wrapped<Metrics>>(`/projects/${props.projectUuid}/metrics`, { params: { sprint: scope.value } })
-    metrics.value = data.data
+    if (version === requestVersion) metrics.value = data.data
   } catch (e) {
-    error.value = errorMessage(e, 'Falha ao carregar as métricas.')
+    if (version === requestVersion) error.value = errorMessage(e, 'Falha ao carregar as métricas.')
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
   }
 }
 
+watch(() => props.initialScope, (value) => { scope.value = value })
 watch(scope, load)
 onMounted(load)
 
@@ -62,8 +66,8 @@ function dayLabel(date: string): string {
 </script>
 
 <template>
-  <AppModal title="Métricas" subtitle="Fluxo do quadro: throughput, tempo de ciclo e distribuição." size="xl" @close="emit('close')">
-    <div class="mb-4 flex flex-wrap items-center gap-2">
+  <component :is="embedded ? 'section' : AppModal" title="Métricas" subtitle="Fluxo do quadro: throughput, tempo de ciclo e distribuição." size="xl" @close="emit('close')">
+    <div v-if="!embedded" class="mb-4 flex flex-wrap items-center gap-2">
       <span class="text-sm text-muted">Escopo</span>
       <AppSelect v-model="scope" :options="scopeOptions" size="sm" aria-label="Escopo das métricas" class="w-56" />
     </div>
@@ -154,5 +158,5 @@ function dayLabel(date: string): string {
     <template #footer>
       <button class="btn-secondary" @click="emit('close')">Fechar</button>
     </template>
-  </AppModal>
+  </component>
 </template>
