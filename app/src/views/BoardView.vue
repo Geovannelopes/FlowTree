@@ -9,10 +9,15 @@ import { useMetaStore } from '@/stores/meta'
 import { useToastStore } from '@/stores/toast'
 import { useAuthStore } from '@/stores/auth'
 import { hasCardFilters, selectBoardCards, type BoardFilters, type BoardSort } from '@/lib/board'
-import type { TableField, TableLane } from '@/types/board'
+import type { BoardGroupBy, TableField, TableLane } from '@/types/board'
+import { groupTableLanes } from '@/lib/boardGroups'
+import type { BoardViewSettings } from '@/lib/boardViews'
 import type { BoardColumn, BoardResponse, Card, PresenceMember, Priority, Project, Sprint, SprintStatus, Wrapped } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 import BoardToolbar from '@/components/board/BoardToolbar.vue'
+import SavedBoardViews from '@/components/board/SavedBoardViews.vue'
+import BulkEditModal, { type BulkCardChanges } from '@/components/board/BulkEditModal.vue'
+import AppModal from '@/components/AppModal.vue'
 import SprintTableView from '@/components/board/SprintTableView.vue'
 import CardCard from '@/components/CardCard.vue'
 import CardModal from '@/components/CardModal.vue'
@@ -33,23 +38,25 @@ const LANES_KEY = `flowtree_board_lanes_${auth.user?.uuid}_${projectUuid}`
 const VIEW_KEY = `flowtree_board_view_${auth.user?.uuid}_${projectUuid}`
 type ViewMode = 'table' | 'kanban' | 'metrics'
 const tableFields: TableField[] = ['assignee', 'status', 'priority', 'due_date', 'flags']
-function savedPreferences(): { view: ViewMode; fields: TableField[]; sort: BoardSort } {
+function savedPreferences(): { view: ViewMode; fields: TableField[]; sort: BoardSort; groupBy: BoardGroupBy } {
   try {
     const saved = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}')
     return {
       view: ['table', 'kanban', 'metrics'].includes(saved.view) ? saved.view : 'table',
       fields: Array.isArray(saved.fields) ? tableFields.filter((f) => saved.fields.includes(f)) : [...tableFields],
       sort: ['position', 'title', 'priority', 'due_date', 'assignee'].includes(saved.sort) ? saved.sort : 'position',
+      groupBy: ['sprint', 'assignee', 'status', 'priority'].includes(saved.groupBy) ? saved.groupBy : 'sprint',
     }
-  } catch { return { view: 'table', fields: [...tableFields], sort: 'position' } }
+  } catch { return { view: 'table', fields: [...tableFields], sort: 'position', groupBy: 'sprint' } }
 }
 const preferences = savedPreferences()
 const view = ref<ViewMode>(preferences.view)
 const visibleFields = ref<TableField[]>(preferences.fields)
 const sort = ref<BoardSort>(preferences.sort)
+const groupBy = ref<BoardGroupBy>(preferences.groupBy)
 const scope = ref('all')
-watch([view, visibleFields, sort], () => {
-  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ view: view.value, fields: visibleFields.value, sort: sort.value })) } catch { /* Preferências locais são opcionais. */ }
+watch([view, visibleFields, sort, groupBy], () => {
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ view: view.value, fields: visibleFields.value, sort: sort.value, groupBy: groupBy.value })) } catch { /* Preferências locais são opcionais. */ }
 }, { deep: true })
 
 const project = ref<Project | null>(null)
@@ -155,6 +162,101 @@ const tableLanes = computed<TableLane[]>(() => scopedLanes.value.map((lane) => (
 })))
 const visibleCount = computed(() => tableLanes.value.reduce((count, lane) => count + lane.cards.length, 0))
 const metricsScope = computed(() => scope.value === 'active' ? activeSprint.value?.uuid ?? 'all' : scope.value)
+const groupedTableLanes = computed(() => groupTableLanes(tableLanes.value, groupBy.value, columns.value, meta.priorities)
+  .map(lane => ({ ...lane, cards: selectBoardCards(lane.cards, filters.value, sort.value) })))
+const currentViewSettings = computed<BoardViewSettings>(() => ({
+  view: view.value === 'kanban' ? 'kanban' : 'table', filters: { ...filters.value }, sort: sort.value,
+  scope: scope.value, groupBy: groupBy.value, visibleFields: [...visibleFields.value],
+}))
+function applySavedView(settings: BoardViewSettings) {
+  view.value = settings.view
+  filters.value = { ...settings.filters }
+  sort.value = settings.sort
+  groupBy.value = settings.groupBy
+  visibleFields.value = [...settings.visibleFields]
+  const validScope = ['all', 'active', 'backlog'].includes(settings.scope) || sprints.value.some(s => s.uuid === settings.scope)
+  scope.value = validScope ? settings.scope : 'all'
+  if (!validScope) toast.warning('A sprint desta visualização não existe mais. Exibindo todas as sprints.')
+}
+
+// A seleção é limitada às tarefas exibidas; filtros nunca deixam alvos ocultos.
+const selectedUuids = ref<string[]>([])
+const visibleUuids = computed(() => tableLanes.value.flatMap(lane => lane.cards.map(card => card.uuid)))
+const actionBusy = ref(false)
+const savingRows = ref(new Set<string>())
+const mutationBusy = computed(() => actionBusy.value || savingRows.value.size > 0)
+let reloadPending = false
+watch(mutationBusy, busy => {
+  if (!busy && reloadPending && !disposed) { reloadPending = false; void reload() }
+})
+const bulkOpen = ref(false)
+const bulkTargets = ref<string[]>([])
+const actionError = ref('')
+const duplicateTarget = ref<Card | null>(null)
+watch([filters, scope, groupBy, view], () => { selectedUuids.value = [] }, { deep: true })
+watch(visibleUuids, uuids => { selectedUuids.value = selectedUuids.value.filter(uuid => uuids.includes(uuid)) })
+function rowSaving(uuid: string, busy: boolean) {
+  const next = new Set(savingRows.value)
+  if (busy) next.add(uuid)
+  else next.delete(uuid)
+  savingRows.value = next
+}
+function selectCards(uuids: string[], selected: boolean) {
+  if (mutationBusy.value) return
+  const visible = new Set(visibleUuids.value)
+  const next = new Set(selectedUuids.value)
+  for (const uuid of uuids) { if (selected && visible.has(uuid)) next.add(uuid); else next.delete(uuid) }
+  if (next.size > 100) { toast.warning('Selecione até 100 tarefas por lote. Use os filtros para reduzir a seleção.'); return }
+  selectedUuids.value = [...next]
+}
+function selectAllVisible(event: Event) {
+  const input = event.target as HTMLInputElement
+  const selected = input.checked
+  input.checked = visibleUuids.value.length > 0 && selectedUuids.value.length === visibleUuids.value.length
+  input.indeterminate = selectedUuids.value.length > 0 && selectedUuids.value.length < visibleUuids.value.length
+  selectCards(visibleUuids.value, selected)
+}
+function openBulkEdit() {
+  if (mutationBusy.value || !selectedUuids.value.length) return
+  bulkTargets.value = [...selectedUuids.value]
+  actionError.value = ''
+  bulkOpen.value = true
+}
+async function applyBulkEdit(changes: BulkCardChanges) {
+  if (mutationBusy.value) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const { data } = await api.patch<Wrapped<Card[]>>(`/projects/${projectUuid}/cards/bulk`, { card_uuids: bulkTargets.value, changes })
+    if (disposed) return
+    for (const card of data.data) mergeConfirmedCard(card)
+    selectedUuids.value = []
+    bulkOpen.value = false
+    toast.success(`${data.data.length} tarefas atualizadas.`)
+    await reload()
+  } catch (e) { if (!disposed) actionError.value = errorMessage(e, 'Não foi possível aplicar o lote.') }
+  finally { actionBusy.value = false }
+}
+function requestDuplicate(card: Card) {
+  if (mutationBusy.value) return
+  actionError.value = ''
+  duplicateTarget.value = card
+}
+async function duplicateCard() {
+  if (!duplicateTarget.value || mutationBusy.value) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const { data } = await api.post<Wrapped<Card>>(`/cards/${duplicateTarget.value.uuid}/duplicate`)
+    if (disposed) return
+    mergeConfirmedCard(data.data)
+    duplicateTarget.value = null
+    toast.success('Tarefa duplicada.')
+    openEditCard(data.data)
+    await reload()
+  } catch (e) { if (!disposed) actionError.value = errorMessage(e, 'Não foi possível duplicar a tarefa.') }
+  finally { actionBusy.value = false }
+}
 
 function clearFilters() {
   filters.value = { search: '', assignee: '', priority: '', flag: '', column: '' }
@@ -168,6 +270,7 @@ async function loadBoard() {
   const sequence = ++loadSequence
   const { data } = await api.get<BoardResponse>(`/projects/${projectUuid}/board`, { params: { sprint: 'all' } })
   if (disposed || sequence !== loadSequence) return
+  if (mutationBusy.value) { reloadPending = true; return }
   project.value = data.data
   columns.value = (data.data.columns ?? [])
     .slice()
@@ -192,6 +295,7 @@ async function load() {
 }
 
 async function reload() {
+  if (mutationBusy.value) { reloadPending = true; return }
   refreshing.value = true
   try {
     await loadBoard()
@@ -508,7 +612,7 @@ onMounted(async () => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <header class="shrink-0">
+    <header class="shrink-0" :inert="mutationBusy">
       <div class="mb-2 flex items-center gap-2 text-sm text-muted sm:mb-4">
         <RouterLink :to="{ name: 'projects' }" class="hover:text-content">Projetos</RouterLink>
         <span aria-hidden="true">/</span><span class="truncate">{{ project?.name ?? 'Carregando…' }}</span>
@@ -532,7 +636,9 @@ onMounted(async () => {
       </div>
     </header>
 
-    <BoardToolbar v-if="!loading && !error" v-model:filters="filters" v-model:sort="sort" v-model:scope="scope" v-model:visible-fields="visibleFields" :sprints="sprints" :columns="columns" :view="view" :filtered="filtersActive" :can-create="!!columns.length" :refreshing="refreshing" @create="createFromToolbar" @clear="clearFilters" @refresh="reload" />
+    <BoardToolbar v-if="!loading && !error" v-model:filters="filters" v-model:sort="sort" v-model:scope="scope" v-model:visible-fields="visibleFields" v-model:group-by="groupBy" :sprints="sprints" :columns="columns" :view="view" :filtered="filtersActive" :can-create="!!columns.length && !mutationBusy" :refreshing="refreshing" :disabled="mutationBusy" @create="createFromToolbar" @clear="clearFilters" @refresh="reload">
+      <template #views><SavedBoardViews :project-uuid="projectUuid" :settings="currentViewSettings" :disabled="mutationBusy" @apply="applySavedView" /></template>
+    </BoardToolbar>
 
     <p v-if="loading" class="py-8 text-sm text-muted" role="status">Carregando tarefas…</p>
     <div v-else-if="error" class="my-5 rounded-lg bg-red-100 p-4 text-sm text-red-800 dark:bg-red-900/40 dark:text-red-200" role="alert">
@@ -547,11 +653,17 @@ onMounted(async () => {
       <MetricsModal :key="metricsRevision" :project-uuid="projectUuid" :sprints="sprints" :initial-scope="metricsScope" embedded />
     </div>
     <div v-else-if="view === 'table'" class="min-h-0 flex-1 overflow-auto py-3 sm:py-5">
-      <p class="mb-4 text-sm text-muted" aria-live="polite">{{ visibleCount }} de {{ totalCards }} tarefas no projeto</p>
+      <div class="sticky top-0 z-20 mb-4 flex flex-wrap items-center gap-2 border-b border-border bg-surface py-2 text-sm">
+        <label class="flex min-h-9 items-center gap-2 text-muted"><input type="checkbox" class="h-4 w-4 accent-brand-500" :checked="visibleUuids.length > 0 && selectedUuids.length === visibleUuids.length" :indeterminate="selectedUuids.length > 0 && selectedUuids.length < visibleUuids.length" :disabled="mutationBusy || !visibleUuids.length" aria-label="Selecionar todas as tarefas visíveis" @change="selectAllVisible" /><span aria-live="polite">{{ selectedUuids.length ? `${selectedUuids.length} selecionadas` : `${visibleCount} de ${totalCards} tarefas` }}</span></label>
+        <template v-if="selectedUuids.length">
+          <button class="btn-primary" :disabled="mutationBusy" @click="openBulkEdit">Editar selecionadas</button>
+          <button class="btn-ghost" :disabled="mutationBusy" @click="selectedUuids = []">Limpar seleção</button>
+        </template>
+      </div>
       <div v-if="filtersActive && !visibleCount" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 p-4 text-sm text-muted">
         Nenhuma tarefa corresponde aos filtros.<button class="font-semibold text-content underline" @click="clearFilters">Limpar filtros</button>
       </div>
-      <SprintTableView :lanes="tableLanes" :columns="columns" :visible-fields="visibleFields" @open="openEditCard" @create="createInSprint" @updated="onTableUpdated" @refresh="reload" />
+      <SprintTableView :lanes="groupedTableLanes" :columns="columns" :visible-fields="visibleFields" :group-by="groupBy" :selected-uuids="selectedUuids" :busy="mutationBusy" @select="selectCards" @saving="rowSaving" @duplicate="requestDuplicate" @open="openEditCard" @create="createInSprint" @updated="onTableUpdated" @refresh="reload" />
     </div>
 
     <!-- Quadro: raias (sprints) empilhadas sobre as mesmas colunas -->
@@ -742,7 +854,16 @@ onMounted(async () => {
       :default-sprint-uuid="createSprintUuid"
       @close="cardModalOpen = false"
       @saved="onCardSaved"
+      @duplicate="requestDuplicate"
     />
+
+    <BulkEditModal v-if="bulkOpen" :count="bulkTargets.length" :columns="columns" :busy="actionBusy" :error="actionError" @close="!actionBusy && (bulkOpen = false)" @apply="applyBulkEdit" />
+    <AppModal v-if="duplicateTarget" title="Duplicar tarefa" size="md" @close="!actionBusy && (duplicateTarget = null)">
+      <p class="text-sm text-content">Criar uma cópia de “{{ duplicateTarget.title }}”?</p>
+      <p class="mt-3 text-sm text-muted">A cópia usa os dados salvos e inclui descrição, responsável, prioridade, prazo e etiquetas. Comentários, anexos e histórico não são copiados. Tarefas concluídas voltam à primeira coluna; sprints concluídas vão para o Backlog.</p>
+      <p v-if="actionError" class="mt-3 text-sm text-red-700 dark:text-red-300" role="alert">{{ actionError }}</p>
+      <template #footer><button class="btn-secondary" :disabled="actionBusy" @click="duplicateTarget = null">Cancelar</button><button class="btn-primary" :disabled="mutationBusy" @click="duplicateCard">{{ actionBusy ? 'Duplicando…' : 'Criar cópia' }}</button></template>
+    </AppModal>
 
     <ColumnModal
       v-if="columnModalOpen"

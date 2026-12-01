@@ -18,6 +18,7 @@ use App\Http\Controllers\User\UserController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\BoardView\BoardViewController;
 
 /*
 |--------------------------------------------------------------------------
@@ -125,6 +126,11 @@ Route::middleware(['auth:api', 'throttle:api'])->group(function () {
             // Cards
             Route::get('/{projectUuid}/cards', [CardController::class, 'index']);
             Route::post('/{projectUuid}/cards', [CardController::class, 'store']);
+            Route::patch('/{projectUuid}/cards/bulk', [CardController::class, 'bulkUpdate']);
+            Route::get('/{projectUuid}/views', [BoardViewController::class, 'index']);
+            Route::post('/{projectUuid}/views', [BoardViewController::class, 'store']);
+            Route::put('/{projectUuid}/views/{uuid}', [BoardViewController::class, 'update']);
+            Route::delete('/{projectUuid}/views/{uuid}', [BoardViewController::class, 'destroy']);
         });
 
         Route::put('/columns/{uuid}', [BoardColumnController::class, 'update']);
@@ -139,6 +145,7 @@ Route::middleware(['auth:api', 'throttle:api'])->group(function () {
         Route::get('/sprints/{uuid}/export', [SprintController::class, 'export']);
 
         Route::get('/cards/{uuid}', [CardController::class, 'show']);
+        Route::post('/cards/{uuid}/duplicate', [CardController::class, 'duplicate']);
         Route::put('/cards/{uuid}', [CardController::class, 'update']);
         Route::patch('/cards/{uuid}/move', [CardController::class, 'move']);
         Route::delete('/cards/{uuid}', [CardController::class, 'destroy']);

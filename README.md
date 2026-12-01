@@ -146,6 +146,17 @@ cd app && npm install && npm run dev   # :5173 (ajuste VITE_API_PROXY_TARGET=htt
 
 ## Frontend (`app/`)
 
+### FlowTree 2.0 — fase 2 (`Flow-2.0`)
+
+- Selecione tarefas na tabela (individualmente, por grupo ou todas as filtradas) e use **Editar selecionadas** para alterar responsável, status e prioridade. Cada lote aceita até 100 tarefas e é atômico: se houver erro, inclusive limite WIP, nenhuma tarefa do lote é alterada.
+- Agrupe a tabela por sprint, responsável, status ou prioridade. A seleção é limpa ao mudar filtros, agrupamento ou aba; a ordem persistida do Kanban é preservada.
+- Em **Visualizações**, salve filtros, sprint, ordenação, agrupamento, colunas e aba Tabela/Kanban. As visualizações são privadas, por usuário e projeto, persistidas no servidor. No celular, esses controles ficam em **Filtros**.
+- Duplique uma tarefa pelo ícone na tabela ou pelo painel de detalhes. A cópia usa os dados salvos, sem comentários, anexos ou histórico anterior. Tarefas concluídas retornam à primeira coluna; sprints concluídas vão para o Backlog.
+
+Esta fase adiciona a migration incremental `2026_11_30_000001_create_board_views_table.php`; execute `php artisan migrate --force` no ambiente da API antes de usar visualizações salvas. O entrypoint Docker já executa migrations ao iniciar. Preserve os volumes e não use `migrate:fresh` para atualizar um banco existente.
+
+Contratos e exemplos: `api/docs/swagger/api.yaml` e `api/requests/10-board-productivity.http`. Testes do frontend: `cd app`, `npm test` e `npm run build`; API: em `api`, `php vendor/bin/phpunit tests/Feature` com o ambiente de testes em SQLite.
+
 ### FlowTree 2.0 — primeira entrega (`Flow-2.0`)
 
 - Layout claro com navegação por projetos, favoritos locais por usuário e tema escuro.

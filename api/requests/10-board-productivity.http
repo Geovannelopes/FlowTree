@@ -1,0 +1,70 @@
+# Fase 2 — módulo tasks. Visualizações privadas por usuário/projeto.
+@host = http://localhost:5100/api
+@token = COLE_O_TOKEN_AQUI
+@projectUuid = COLE_O_UUID_DO_PROJETO
+@cardUuid = COLE_O_UUID_DA_TAREFA
+@secondCardUuid = COLE_OUTRO_UUID_DO_MESMO_PROJETO
+@columnUuid = COLE_O_UUID_DA_COLUNA
+@viewUuid = COLE_O_UUID_DA_VISUALIZACAO
+
+### Lote atômico de até 100 tarefas: WIP excedido reverte todas
+PATCH {{host}}/projects/{{projectUuid}}/cards/bulk
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "card_uuids": ["{{cardUuid}}", "{{secondCardUuid}}"],
+  "changes": { "board_column_uuid": "{{columnUuid}}", "priority": "high", "assignee_uuid": null }
+}
+
+### Duplicar dados salvos; não copia comentários, anexos nem histórico antigo
+POST {{host}}/cards/{{cardUuid}}/duplicate
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Listar minhas visualizações do projeto
+GET {{host}}/projects/{{projectUuid}}/views
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Salvar visualização privada
+POST {{host}}/projects/{{projectUuid}}/views
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "Urgentes por responsável",
+  "settings": {
+    "view": "table",
+    "filters": {"search": "", "assignee": "", "priority": "urgent", "flag": "", "column": ""},
+    "sort": "due_date",
+    "scope": "active",
+    "groupBy": "assignee",
+    "visibleFields": ["status", "priority", "due_date"]
+  }
+}
+
+### Substituir configuração completa de uma visualização própria
+PUT {{host}}/projects/{{projectUuid}}/views/{{viewUuid}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "Urgentes em Kanban",
+  "settings": {
+    "view": "kanban",
+    "filters": {"search": "", "assignee": "", "priority": "urgent", "flag": "", "column": ""},
+    "sort": "position",
+    "scope": "all",
+    "groupBy": "sprint",
+    "visibleFields": []
+  }
+}
+
+### Excluir visualização própria; não exclui tarefas
+DELETE {{host}}/projects/{{projectUuid}}/views/{{viewUuid}}
+Accept: application/json
+Authorization: Bearer {{token}}

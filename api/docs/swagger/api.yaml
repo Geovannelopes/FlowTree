@@ -1953,6 +1953,140 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /projects/{projectUuid}/cards/bulk:
+    parameters:
+      - name: projectUuid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Cards]
+      summary: Editar até 100 tarefas em lote
+      description: |
+        Altera responsável, status e/ou prioridade das tarefas do projeto em uma transação.
+        Qualquer tarefa inválida ou limite WIP excedido reverte o lote inteiro, sem notificações.
+        O WIP considera a coluna inteira; tarefas que já estão nela não consomem nova vaga.
+        Eventos e notificações são emitidos somente após confirmar a transação.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CardBulkInput' }
+      responses:
+        '200':
+          description: Tarefas confirmadas, com posições atualizadas por célula
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Card' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /cards/{uuid}/duplicate:
+    parameters:
+      - $ref: '#/components/parameters/Uuid'
+    post:
+      tags: [Cards]
+      summary: Duplicar tarefa
+      description: |
+        Copia título (com sufixo " (cópia)" e até 255 caracteres), descrição, responsável,
+        prioridade, prazo e etiquetas. Não copia comentários, anexos nem histórico antigo.
+        Uma tarefa em coluna concluída volta à primeira coluna; uma sprint concluída vira Backlog.
+        Mantém os demais destinos, cria novo UUID e histórico de criação, respeitando o WIP.
+      responses:
+        '201':
+          description: Nova tarefa
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /projects/{projectUuid}/views:
+    parameters:
+      - name: projectUuid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Cards]
+      summary: Listar minhas visualizações deste projeto
+      description: Privadas por usuário e projeto, inclusive para administradores.
+      responses:
+        '200':
+          description: Visualizações ordenadas por nome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/BoardView' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Cards]
+      summary: Salvar visualização privada
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BoardViewInput' }
+      responses:
+        '201':
+          description: Visualização salva na conta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoardViewData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /projects/{projectUuid}/views/{uuid}:
+    parameters:
+      - name: projectUuid
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - $ref: '#/components/parameters/Uuid'
+    put:
+      tags: [Cards]
+      summary: Substituir nome e configuração de uma visualização própria
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BoardViewInput' }
+      responses:
+        '200':
+          description: Visualização atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoardViewData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Cards]
+      summary: Excluir visualização própria, preservando tarefas
+      responses:
+        '204': { description: Visualização excluída }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2038,6 +2172,65 @@ components:
             message: Too Many Attempts.
 
   schemas:
+    CardBulkInput:
+      type: object
+      required: [card_uuids, changes]
+      properties:
+        card_uuids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        changes:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            assignee_uuid: { type: string, format: uuid, nullable: true, description: UUID de responsável ativo; null remove atribuição }
+            board_column_uuid: { type: string, format: uuid, description: Coluna do mesmo projeto }
+            priority: { $ref: '#/components/schemas/PrioritySlug' }
+    BoardViewSettings:
+      type: object
+      additionalProperties: false
+      required: [view, filters, sort, scope, groupBy, visibleFields]
+      properties:
+        view: { type: string, enum: [table, kanban] }
+        sort: { type: string, enum: [position, title, priority, due_date, assignee] }
+        scope: { type: string, maxLength: 80, description: 'all, active, backlog ou UUID da sprint' }
+        groupBy: { type: string, enum: [sprint, assignee, status, priority] }
+        visibleFields:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          items: { type: string, enum: [assignee, status, priority, due_date, flags] }
+        filters:
+          type: object
+          additionalProperties: false
+          required: [search, assignee, priority, flag, column]
+          description: Strings vazias desativam filtros; null é normalizado para string vazia na resposta.
+          properties:
+            search: { type: string, nullable: true, maxLength: 255 }
+            assignee: { type: string, nullable: true, maxLength: 80, description: 'UUID, none ou string vazia' }
+            priority: { type: string, nullable: true, enum: [low, medium, high, urgent, ''] }
+            flag: { type: string, nullable: true, maxLength: 80 }
+            column: { type: string, nullable: true, maxLength: 80 }
+    BoardViewInput:
+      type: object
+      required: [name, settings]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        settings: { $ref: '#/components/schemas/BoardViewSettings' }
+    BoardView:
+      allOf:
+        - $ref: '#/components/schemas/BoardViewInput'
+        - type: object
+          properties:
+            uuid: { type: string, format: uuid }
+    BoardViewData:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/BoardView' }
     # ---- primitivos / enums
     HexColor:
       type: string

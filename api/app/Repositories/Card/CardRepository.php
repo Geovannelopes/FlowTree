@@ -15,6 +15,21 @@ class CardRepository
 {
     public const BOARD_RELATIONS = ['assignee', 'creator', 'flags', 'column', 'sprint'];
 
+    public function lockSelected(Project $project, array $uuids): Collection
+    {
+        return $project->cards()->whereIn('uuid', $uuids)->orderBy('id')->lockForUpdate()->get();
+    }
+
+    public function lockColumn(BoardColumn $column): BoardColumn
+    {
+        return BoardColumn::query()->whereKey($column->id)->lockForUpdate()->firstOrFail();
+    }
+
+    public function firstColumn(Project $project): ?BoardColumn
+    {
+        return $project->columns()->orderBy('position')->orderBy('id')->first();
+    }
+
     public function findByUuid(string $uuid): ?Card
     {
         return Card::query()->with('project')->where('uuid', $uuid)->first();
@@ -78,14 +93,16 @@ class CardRepository
 
     public function nextPosition(int $columnId, ?int $sprintId): int
     {
-        $max = $this->cell($columnId, $sprintId)->max('position');
+        // Leitura atual mesmo quando a transação já abriu um snapshot antes de
+        // aguardar o lock da coluna (MySQL REPEATABLE READ).
+        $max = $this->cell($columnId, $sprintId)->orderByDesc('position')->lockForUpdate()->value('position');
 
         return $max === null ? 0 : (int) $max + 1;
     }
 
     public function countInColumn(int $columnId): int
     {
-        return Card::query()->where('board_column_id', $columnId)->count();
+        return Card::query()->where('board_column_id', $columnId)->lockForUpdate()->get(['id'])->count();
     }
 
     public function create(Project $project, array $attributes): Card

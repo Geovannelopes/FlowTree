@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Card;
 
 use App\DTOs\Card\CardCreateDTO;
+use App\DTOs\Card\CardBulkUpdateDTO;
 use App\DTOs\Card\CardFilterDTO;
 use App\DTOs\Card\CardMoveDTO;
 use App\DTOs\Card\CardUpdateDTO;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Card\CardCreateRequest;
+use App\Http\Requests\Card\CardBulkUpdateRequest;
 use App\Http\Requests\Card\CardMoveRequest;
 use App\Http\Requests\Card\CardUpdateRequest;
 use App\Services\Card\CardService;
@@ -48,5 +50,15 @@ class CardController extends Controller
     public function destroy(string $uuid): JsonResponse
     {
         return $this->cardService->destroy($uuid);
+    }
+
+    public function bulkUpdate(CardBulkUpdateRequest $request, string $projectUuid): JsonResponse
+    {
+        return $this->cardService->bulkUpdate($projectUuid, CardBulkUpdateDTO::fromRequest($request->validated()));
+    }
+
+    public function duplicate(string $uuid): JsonResponse
+    {
+        return $this->cardService->duplicate($uuid);
     }
 }

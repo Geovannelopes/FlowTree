@@ -3,6 +3,7 @@
 namespace App\Services\Card;
 
 use App\DTOs\Card\CardCreateDTO;
+use App\DTOs\Card\CardBulkUpdateDTO;
 use App\DTOs\Card\CardFilterDTO;
 use App\DTOs\Card\CardMoveDTO;
 use App\DTOs\Card\CardUpdateDTO;
@@ -74,8 +75,10 @@ class CardService
             return $card;
         });
 
-        $this->notifyAssignee($card, $assigneeId, $actor);
-        $this->broadcast($card, 'created');
+        DB::afterCommit(function () use ($card, $assigneeId, $actor) {
+            $this->notifyAssignee($card, $assigneeId, $actor);
+            $this->broadcast($card, 'created');
+        });
 
         return response()->json(['data' => new CardResource($this->cardRepository->loadForBoard($card))], 201);
     }
@@ -129,11 +132,12 @@ class CardService
             }
         });
 
-        if (array_key_exists('assignee_id', $attributes) && $attributes['assignee_id'] !== $oldAssigneeId) {
-            $this->notifyAssignee($card, $attributes['assignee_id'], $actor);
-        }
-
-        $this->broadcast($card, 'updated');
+        DB::afterCommit(function () use ($card, $attributes, $oldAssigneeId, $actor) {
+            if (array_key_exists('assignee_id', $attributes) && $attributes['assignee_id'] !== $oldAssigneeId) {
+                $this->notifyAssignee($card, $attributes['assignee_id'], $actor);
+            }
+            $this->broadcast($card, 'updated');
+        });
 
         return response()->json(['data' => new CardResource($this->cardRepository->loadForBoard($card->refresh()))]);
     }
@@ -216,6 +220,46 @@ class CardService
         return $card;
     }
 
+    public function bulkUpdate(string $projectUuid, CardBulkUpdateDTO $dto): JsonResponse
+    {
+        $project = $this->projectService->find($projectUuid);
+        $cards = DB::transaction(function () use ($project, $dto) {
+            // Lock the destination before cards, matching WIP serialization of single writes.
+            if (isset($dto->changes['board_column_uuid'])) {
+                $this->cardRepository->lockColumn($this->column($project, $dto->changes['board_column_uuid']));
+            }
+            $cards = $this->cardRepository->lockSelected($project, $dto->cardUuids);
+            if ($cards->count() !== count($dto->cardUuids)) {
+                throw ValidationException::withMessages(['card_uuids' => ['Todas as tarefas devem existir e pertencer a este projeto.']]);
+            }
+            foreach ($cards as $card) {
+                $this->update($card->uuid, CardUpdateDTO::fromRequest($dto->changes));
+            }
+            return $cards->map(fn (Card $card) => $this->cardRepository->loadForBoard($card->refresh()));
+        });
+
+        return response()->json(['data' => CardResource::collection($cards)]);
+    }
+
+    public function duplicate(string $uuid): JsonResponse
+    {
+        $source = $this->cardRepository->loadForBoard($this->find($uuid));
+        $column = $source->column->is_done ? $this->cardRepository->firstColumn($source->project) : $source->column;
+        if (! $column) {
+            throw ValidationException::withMessages(['board_column_uuid' => ['O projeto precisa ter uma coluna para duplicar tarefas.']]);
+        }
+        return $this->create($source->project->uuid, CardCreateDTO::fromRequest([
+            'title' => mb_substr($source->title, 0, 247).' (cópia)',
+            'description' => $source->description,
+            'board_column_uuid' => $column->uuid,
+            'sprint_uuid' => $source->sprint?->status === 'completed' ? null : $source->sprint?->uuid,
+            'assignee_uuid' => $source->assignee?->uuid,
+            'priority' => $source->priority,
+            'due_date' => $source->due_date?->format('Y-m-d'),
+            'flag_uuids' => $source->flags->pluck('uuid')->all(),
+        ]));
+    }
+
     /**
      * Atributos de estágio ao entrar numa coluna: `completed_at` segue o
      * `is_done`; `started_at` é preenchido na primeira entrada numa coluna
@@ -236,6 +280,7 @@ class CardService
 
     private function assertWipLimit(BoardColumn $column): void
     {
+        $column = $this->cardRepository->lockColumn($column);
         if ($column->wip_limit === null) {
             return;
         }

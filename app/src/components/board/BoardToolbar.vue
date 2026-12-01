@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import type { BoardColumn, Sprint } from '@/types'
 import type { BoardFilters, BoardSort } from '@/lib/board'
-import type { TableField } from '@/types/board'
+import type { BoardGroupBy, TableField } from '@/types/board'
 import { useMetaStore } from '@/stores/meta'
 import AppIcon from '@/components/AppIcon.vue'
 import AppSelect, { type SelectOption } from '@/components/AppSelect.vue'
@@ -18,18 +18,25 @@ const props = defineProps<{
   filtered: boolean
   canCreate: boolean
   refreshing: boolean
+  groupBy: BoardGroupBy
+  disabled?: boolean
 }>()
 const emit = defineEmits<{
   'update:filters': [value: BoardFilters]
   'update:sort': [value: BoardSort]
   'update:scope': [value: string]
   'update:visibleFields': [value: TableField[]]
+  'update:groupBy': [value: BoardGroupBy]
   create: []
   clear: []
   refresh: []
 }>()
 const meta = useMetaStore()
 const filtersOpen = ref(false)
+const groups: SelectOption[] = [
+  { value: 'sprint', label: 'Agrupar: sprint' }, { value: 'assignee', label: 'Agrupar: responsável' },
+  { value: 'status', label: 'Agrupar: status' }, { value: 'priority', label: 'Agrupar: prioridade' },
+]
 const fields: { value: TableField; label: string }[] = [
   { value: 'assignee', label: 'Responsável' }, { value: 'status', label: 'Status' },
   { value: 'priority', label: 'Prioridade' }, { value: 'due_date', label: 'Prazo' }, { value: 'flags', label: 'Etiquetas' },
@@ -57,7 +64,7 @@ function toggleField(field: TableField) {
 </script>
 
 <template>
-  <div class="board-toolbar shrink-0 space-y-3 border-b border-border py-3">
+  <fieldset :disabled="disabled" class="board-toolbar min-w-0 shrink-0 space-y-3 border-b border-border py-3">
     <div class="flex flex-wrap items-center gap-2">
       <button v-if="view !== 'metrics'" class="btn-primary" :disabled="!canCreate" @click="emit('create')">
         <AppIcon name="plus" class="h-4 w-4" /> Nova tarefa
@@ -84,14 +91,16 @@ function toggleField(field: TableField) {
       </button>
     </div>
     <div v-if="view !== 'metrics'" id="board-filter-panel" class="max-h-48 flex-wrap items-center gap-2 overflow-y-auto sm:flex sm:max-h-none sm:overflow-visible" :class="filtersOpen ? 'flex' : 'hidden'">
-      <div class="w-full sm:w-48"><AppSelect :model-value="filters.assignee" :options="assignees" aria-label="Filtrar por responsável" @update:model-value="filter('assignee', String($event))" /></div>
-      <div class="w-full sm:w-44"><AppSelect :model-value="filters.column" :options="statuses" aria-label="Filtrar por status" @update:model-value="filter('column', String($event))" /></div>
-      <div class="w-full sm:w-44"><AppSelect :model-value="filters.priority" :options="priorities" aria-label="Filtrar por prioridade" @update:model-value="filter('priority', String($event))" /></div>
-      <div class="w-full sm:w-44"><AppSelect :model-value="filters.flag" :options="flags" aria-label="Filtrar por etiqueta" @update:model-value="filter('flag', String($event))" /></div>
+      <div v-if="view === 'table'" class="w-full sm:w-44"><AppSelect :model-value="groupBy" :options="groups" aria-label="Agrupar tarefas" @update:model-value="emit('update:groupBy', $event as BoardGroupBy)" /></div>
+      <slot name="views" />
+      <div class="w-full sm:w-40"><AppSelect :model-value="filters.assignee" :options="assignees" aria-label="Filtrar por responsável" @update:model-value="filter('assignee', String($event))" /></div>
+      <div class="w-full sm:w-36"><AppSelect :model-value="filters.column" :options="statuses" aria-label="Filtrar por status" @update:model-value="filter('column', String($event))" /></div>
+      <div class="w-full sm:w-36"><AppSelect :model-value="filters.priority" :options="priorities" aria-label="Filtrar por prioridade" @update:model-value="filter('priority', String($event))" /></div>
+      <div class="w-full sm:w-36"><AppSelect :model-value="filters.flag" :options="flags" aria-label="Filtrar por etiqueta" @update:model-value="filter('flag', String($event))" /></div>
       <div class="w-full sm:hidden"><AppSelect :model-value="sort" :options="sorts" aria-label="Ordenar tarefas no celular" @update:model-value="emit('update:sort', $event as BoardSort)" /></div>
       <fieldset v-if="view === 'table'" class="flex w-full flex-wrap gap-x-3 gap-y-1 sm:hidden"><legend class="mb-1 text-sm text-muted">Colunas visíveis</legend><label v-for="field in fields" :key="field.value" class="flex min-h-9 items-center gap-2 text-sm"><input type="checkbox" :checked="visibleFields.includes(field.value)" class="h-4 w-4 accent-brand-500" @change="toggleField(field.value)" />{{ field.label }}</label></fieldset>
       <button v-if="filtered || sort !== 'position'" class="btn-ghost px-2" @click="emit('clear')"><AppIcon name="close" class="h-4 w-4" /> Limpar filtros</button>
       <button class="btn-primary sm:hidden" @click="filtersOpen = false">Ver tarefas</button>
     </div>
-  </div>
+  </fieldset>
 </template>

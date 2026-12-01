@@ -19,7 +19,7 @@ const props = defineProps<{
   defaultColumnUuid: string
   defaultSprintUuid: string | null
 }>()
-const emit = defineEmits<{ close: []; saved: [] }>()
+const emit = defineEmits<{ close: []; saved: []; duplicate: [card: Card] }>()
 
 const auth = useAuthStore()
 const meta = useMetaStore()
@@ -434,6 +434,7 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
     </div>
 
     <template #footer>
+      <button v-if="card" type="button" class="btn-secondary" :disabled="saving || deletingBusy" @click="emit('duplicate', card)">Duplicar tarefa</button>
       <button v-if="isEdit" type="button" class="btn-ghost mr-auto text-red-700" @click="deleting = true">
         <AppIcon name="trash" class="h-4 w-4" />
         Excluir
