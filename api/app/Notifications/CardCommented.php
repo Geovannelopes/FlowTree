@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\Card;
 use App\Models\Comment;
 use App\Models\User;
+use App\Support\MentionTokens;
 use Illuminate\Bus\Queueable;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Str;
@@ -35,7 +36,7 @@ class CardCommented extends Notification
             'project_name' => $this->card->project->name,
             'actor_uuid' => $this->actor->uuid,
             'actor_name' => $this->actor->name,
-            'comment_excerpt' => Str::limit($this->comment->body, 120),
+            'comment_excerpt' => Str::limit(MentionTokens::plainText($this->comment->body), 120),
         ];
     }
 }

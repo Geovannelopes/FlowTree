@@ -37,7 +37,7 @@ class CardRepository
 
     public function loadForBoard(Card $card): Card
     {
-        return $card->load(self::BOARD_RELATIONS)->loadCount(['comments', 'attachments']);
+        return $card->load(self::BOARD_RELATIONS)->loadCount(['comments', 'attachments', 'checklistItems', 'checklistCompleted']);
     }
 
     public function loadDetails(Card $card): Card
@@ -45,11 +45,12 @@ class CardRepository
         return $card->load([
             ...self::BOARD_RELATIONS,
             'comments.user',
+            'comments.mentions',
             'attachments.user',
             'movements.fromColumn',
             'movements.toColumn',
             'movements.user',
-        ])->loadCount(['comments', 'attachments']);
+        ])->loadCount(['comments', 'attachments', 'checklistItems', 'checklistCompleted']);
     }
 
     /**
@@ -59,7 +60,6 @@ class CardRepository
     {
         return $project->cards()
             ->with(self::BOARD_RELATIONS)
-            ->withCount(['comments', 'attachments'])
             ->when($sprintId !== 'all', fn ($q) => $q->when(
                 $sprintId === null,
                 fn ($s) => $s->whereNull('sprint_id'),
@@ -76,6 +76,7 @@ class CardRepository
             ->orderBy('board_columns.position')
             ->orderBy('cards.position')
             ->select('cards.*')
+            ->withCount(['comments', 'attachments', 'checklistItems', 'checklistCompleted'])
             ->get();
     }
 

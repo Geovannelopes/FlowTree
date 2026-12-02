@@ -41,6 +41,7 @@ async function markAllRead() {
 
 function describe(n: AppNotification): string {
   if (n.type === 'card_assigned') return `${n.data.actor_name} atribuiu “${n.data.card_title}” a você`
+  if (n.type === 'card_mentioned') return `${n.data.actor_name} mencionou você em “${n.data.card_title}”`
   return `${n.data.actor_name} comentou em “${n.data.card_title}”`
 }
 
@@ -54,7 +55,10 @@ async function openNotification(n: AppNotification) {
   }
   open.value = false
   emit('navigate')
-  await router.push({ name: 'board', params: { uuid: n.data.project_uuid }, query: { card: n.data.card_uuid } })
+  await router.push({ name: 'board', params: { uuid: n.data.project_uuid }, query: {
+    card: n.data.card_uuid,
+    tab: n.type === 'card_mentioned' || n.type === 'card_commented' ? 'comments' : undefined,
+  } })
 }
 
 function onClickOutside(e: MouseEvent) {

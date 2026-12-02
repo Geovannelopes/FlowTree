@@ -5,6 +5,7 @@ import { formatDate } from '@/lib/format'
 import type { Card, Priority, Sprint } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
+import ChecklistProgress from '@/components/ChecklistProgress.vue'
 
 const props = defineProps<{ card: Card; sprint?: Sprint | null; activeSprintUuid?: string | null }>()
 const emit = defineEmits<{ open: [card: Card]; edit: [card: Card]; remove: [card: Card]; priority: [card: Card, priority: Priority] }>()
@@ -75,6 +76,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
     </div>
 
     <p class="text-sm font-semibold leading-snug text-content" :class="{ 'line-through decoration-subtle': isDone }">{{ card.title }}</p>
+    <ChecklistProgress :total="card.checklist_items_count" :completed="card.checklist_completed_count" />
 
     <div v-if="sprint || card.flags.length" class="flex flex-wrap gap-1">
       <span v-if="sprint" class="badge gap-1 bg-brand-100 text-brand-700 dark:bg-brand-900/50 dark:text-brand-100">

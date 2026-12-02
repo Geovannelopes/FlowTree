@@ -85,6 +85,21 @@ export interface Comment {
   user?: User | null
   created_at: string
   updated_at?: string
+  mentions?: MentionUser[]
+}
+
+export interface MentionUser {
+  uuid: string
+  name: string
+  avatar_url?: string | null
+}
+
+export interface ChecklistItem {
+  uuid: string
+  title: string
+  is_completed: boolean
+  position: number
+  completed_at: string | null
 }
 
 export interface Attachment {
@@ -124,6 +139,8 @@ export interface Card {
   movements?: CardMovement[]
   comments_count?: number
   attachments_count?: number
+  checklist_items_count?: number
+  checklist_completed_count?: number
   created_at?: string
   updated_at?: string
 }
@@ -208,7 +225,7 @@ export interface Metrics {
   completed_by_day: MetricsByDay[]
 }
 
-export type NotificationType = 'card_assigned' | 'card_commented'
+export type NotificationType = 'card_assigned' | 'card_commented' | 'card_mentioned'
 
 export interface NotificationData {
   card_uuid: string
@@ -218,6 +235,7 @@ export interface NotificationData {
   actor_uuid: string
   actor_name: string
   comment_excerpt?: string
+  comment_uuid?: string
 }
 
 export interface AppNotification {
@@ -247,6 +265,19 @@ export interface Paginated<T> {
     next: string | null
     prev: string | null
   }
+}
+
+export type MyTaskBucket = 'all' | 'overdue' | 'today' | 'upcoming' | 'no_date' | 'completed'
+
+export interface MyTask extends Card {
+  project: { uuid: string; name: string; color: string }
+  column: ColumnRef
+  due_bucket: Exclude<MyTaskBucket, 'all'>
+}
+
+export interface MyTasksResponse extends Paginated<MyTask> {
+  summary: Record<MyTaskBucket, number>
+  today: string
 }
 
 /** Presença no board (canal presence `project.{uuid}`). */

@@ -20,6 +20,12 @@ const router = createRouter({
     },
     { path: '/', redirect: '/projects' },
     {
+      path: '/my-tasks',
+      name: 'my-tasks',
+      component: () => import('@/views/MyTasksView.vue'),
+      meta: { module: 'tasks', title: 'Minhas tarefas' },
+    },
+    {
       path: '/projects',
       name: 'projects',
       component: () => import('@/views/ProjectsView.vue'),

@@ -419,6 +419,8 @@ async function reopenSprint(sprint: Sprint) {
 // --- Modais ---
 const cardModalOpen = ref(false)
 const editingCard = ref<Card | null>(null)
+const cardInitialTab = ref<'details' | 'comments'>('details')
+const cardOpenSequence = ref(0)
 const createColumnUuid = ref('')
 const createSprintUuid = ref<string | null>(null)
 const columnModalOpen = ref(false)
@@ -429,13 +431,17 @@ const deletingColumn = ref<BoardColumn | null>(null)
 const deletingBusy = ref(false)
 
 function openCreateCard(column: BoardColumn, sprintUuid: string | null) {
+  cardInitialTab.value = 'details'
+  cardOpenSequence.value++
   editingCard.value = null
   createColumnUuid.value = column.uuid
   createSprintUuid.value = sprintUuid
   cardModalOpen.value = true
 }
 
-function openEditCard(card: Card) {
+function openEditCard(card: Card, initialTab: 'details' | 'comments' = 'details') {
+  cardInitialTab.value = initialTab
+  cardOpenSequence.value++
   editingCard.value = card
   createColumnUuid.value = card.board_column_uuid
   createSprintUuid.value = card.sprint_uuid
@@ -552,9 +558,9 @@ async function openCardFromQuery() {
     }
   }
   if (!isCurrent()) return
-  if (card && card.project_id === project.value?.id) openEditCard(card)
+  if (card && card.project_id === project.value?.id) openEditCard(card, route.query.tab === 'comments' ? 'comments' : 'details')
   else if (card) toast.warning('Esta tarefa pertence a outro projeto.')
-  await router.replace({ query: { ...route.query, card: undefined } })
+  await router.replace({ query: { ...route.query, card: undefined, tab: undefined } })
 }
 
 watch(
@@ -845,7 +851,8 @@ onMounted(async () => {
 
     <CardModal
       v-if="cardModalOpen"
-      :key="editingCard?.uuid ?? 'new'"
+      :key="`${editingCard?.uuid ?? 'new'}:${cardOpenSequence}`"
+      :initial-tab="cardInitialTab"
       :project-uuid="projectUuid"
       :columns="columns"
       :sprints="sprints"
@@ -854,13 +861,14 @@ onMounted(async () => {
       :default-sprint-uuid="createSprintUuid"
       @close="cardModalOpen = false"
       @saved="onCardSaved"
+      @checklist-changed="reload"
       @duplicate="requestDuplicate"
     />
 
     <BulkEditModal v-if="bulkOpen" :count="bulkTargets.length" :columns="columns" :busy="actionBusy" :error="actionError" @close="!actionBusy && (bulkOpen = false)" @apply="applyBulkEdit" />
     <AppModal v-if="duplicateTarget" title="Duplicar tarefa" size="md" @close="!actionBusy && (duplicateTarget = null)">
       <p class="text-sm text-content">Criar uma cópia de “{{ duplicateTarget.title }}”?</p>
-      <p class="mt-3 text-sm text-muted">A cópia usa os dados salvos e inclui descrição, responsável, prioridade, prazo e etiquetas. Comentários, anexos e histórico não são copiados. Tarefas concluídas voltam à primeira coluna; sprints concluídas vão para o Backlog.</p>
+      <p class="mt-3 text-sm text-muted">A cópia usa os dados salvos e inclui descrição, responsável, prioridade, prazo e etiquetas. Checklists, comentários, anexos e histórico não são copiados. Tarefas concluídas voltam à primeira coluna; sprints concluídas vão para o Backlog.</p>
       <p v-if="actionError" class="mt-3 text-sm text-red-700 dark:text-red-300" role="alert">{{ actionError }}</p>
       <template #footer><button class="btn-secondary" :disabled="actionBusy" @click="duplicateTarget = null">Cancelar</button><button class="btn-primary" :disabled="mutationBusy" @click="duplicateCard">{{ actionBusy ? 'Duplicando…' : 'Criar cópia' }}</button></template>
     </AppModal>

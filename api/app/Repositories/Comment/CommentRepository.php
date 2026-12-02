@@ -11,12 +11,12 @@ class CommentRepository
 {
     public function listForCard(Card $card): Collection
     {
-        return $card->comments()->with('user')->get();
+        return $card->comments()->with(['user', 'mentions'])->get();
     }
 
     public function findByUuid(string $uuid): ?Comment
     {
-        return Comment::query()->with(['card.project', 'user'])->where('uuid', $uuid)->first();
+        return Comment::query()->whereHas('card')->with(['card.project', 'user'])->where('uuid', $uuid)->first();
     }
 
     public function create(Card $card, CommentCreateDTO $dto, int $userId): Comment
@@ -34,5 +34,15 @@ class CommentRepository
     public function delete(Comment $comment): void
     {
         $comment->delete();
+    }
+
+    public function lock(Comment $comment): Comment
+    {
+        return Comment::query()->whereKey($comment->id)->lockForUpdate()->firstOrFail();
+    }
+
+    public function syncMentions(Comment $comment, array $ids): array
+    {
+        return $comment->mentions()->sync($ids);
     }
 }

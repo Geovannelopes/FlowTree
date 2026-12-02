@@ -33,6 +33,8 @@ class CardResource extends JsonResource
             'movements' => CardMovementResource::collection($this->whenLoaded('movements')),
             'comments_count' => $this->whenCounted('comments'),
             'attachments_count' => $this->whenCounted('attachments'),
+            'checklist_items_count' => $this->whenCounted('checklistItems'),
+            'checklist_completed_count' => $this->whenCounted('checklistCompleted'),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

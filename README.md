@@ -146,6 +146,16 @@ cd app && npm install && npm run dev   # :5173 (ajuste VITE_API_PROXY_TARGET=htt
 
 ## Frontend (`app/`)
 
+### FlowTree 2.0 — fase 3 (`Flow-2.0`)
+
+- **Minhas tarefas** reúne as tarefas atribuídas à conta conectada em projetos não arquivados. Há filtros por projeto, prioridade e busca, categorias Em aberto, Atrasadas, Hoje, Próximas, Sem prazo e Concluídas, e paginação de 25 itens. As categorias usam a data do servidor (`APP_TIMEZONE`, padrão `America/Sao_Paulo`). A tela atualiza ao recuperar foco e periodicamente enquanto visível.
+- **Menções nos comentários:** digite `@`, selecione uma pessoa e publique o comentário. A pessoa recebe uma notificação específica; mencionar também o responsável/criador não gera avisos duplicados. Editar o texto sem adicionar pessoas não repete a notificação. Somente contas ativas com acesso ao módulo Tarefas (ou administradores) aparecem nas sugestões. O editor mostra nomes; o armazenamento usa UUIDs para identificar corretamente pessoas com nomes iguais.
+- **Checklists:** a aba Checklist do painel de uma tarefa salva imediatamente cada etapa, sua conclusão e ordem. O progresso aparece na tabela, no Kanban e em Minhas tarefas. Etapas não são cards e não alteram WIP, throughput ou totais de tarefas; concluir o checklist não conclui a tarefa automaticamente. A duplicação de tarefa começa com checklist vazio.
+
+O modelo de acesso existente continua baseado no módulo `tasks`: o vínculo de membro de um projeto não é uma restrição adicional de leitura. A consulta Minhas tarefas sempre usa o responsável autenticado, sem aceitar outro usuário como parâmetro.
+
+A migration incremental `2026_12_01_000001_create_task_collaboration_tables.php` adiciona checklists, vínculos de menções e um índice para a consulta pessoal. Atualize com `php artisan migrate --force`, preservando o banco e os volumes. Contratos completos estão no Swagger e nos exemplos em `api/requests/`.
+
 ### FlowTree 2.0 — fase 2 (`Flow-2.0`)
 
 - Selecione tarefas na tabela (individualmente, por grupo ou todas as filtradas) e use **Editar selecionadas** para alterar responsável, status e prioridade. Cada lote aceita até 100 tarefas e é atômico: se houver erro, inclusive limite WIP, nenhuma tarefa do lote é alterada.

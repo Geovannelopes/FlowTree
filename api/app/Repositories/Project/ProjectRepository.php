@@ -46,7 +46,7 @@ class ProjectRepository
                     fn ($s) => $s->where('sprint_id', $sprintId),
                 ))
                 ->with(['assignee', 'flags', 'column', 'sprint'])
-                ->withCount(['comments', 'attachments']),
+                ->withCount(['comments', 'attachments', 'checklistItems', 'checklistCompleted']),
             'sprints' => fn ($query) => $query->withCount(['cards', 'doneCards']),
         ]);
     }

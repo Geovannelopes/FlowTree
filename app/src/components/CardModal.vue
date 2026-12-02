@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api, errorMessage, fieldErrors } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useMetaStore } from '@/stores/meta'
 import { useToastStore } from '@/stores/toast'
 import { formatBytes, formatDateTime, timeAgo } from '@/lib/format'
-import type { Attachment, BoardColumn, Card, Comment, Priority, Sprint, Wrapped } from '@/types'
+import type { Attachment, BoardColumn, Card, Comment, MentionUser, Priority, Sprint, Wrapped } from '@/types'
 import AppModal from '@/components/AppModal.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AppSelect, { type SelectOption } from '@/components/AppSelect.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
+import CardChecklist from '@/components/CardChecklist.vue'
+import MentionInput from '@/components/MentionInput.vue'
+import CommentBody from '@/components/CommentBody.vue'
 
 const props = defineProps<{
   projectUuid: string
@@ -18,16 +21,17 @@ const props = defineProps<{
   card: Card | null
   defaultColumnUuid: string
   defaultSprintUuid: string | null
+  initialTab?: 'details' | 'comments'
 }>()
-const emit = defineEmits<{ close: []; saved: []; duplicate: [card: Card] }>()
+const emit = defineEmits<{ close: []; saved: []; duplicate: [card: Card]; 'checklist-changed': [] }>()
 
 const auth = useAuthStore()
 const meta = useMetaStore()
 const toast = useToastStore()
 
-type Tab = 'details' | 'comments' | 'attachments' | 'activity'
+type Tab = 'details' | 'checklist' | 'comments' | 'attachments' | 'activity'
 const tab = ref<Tab>('details')
-const tabs: [Tab, string][] = [['details', 'Detalhes'], ['comments', 'Comentários'], ['attachments', 'Anexos'], ['activity', 'Atividade']]
+const tabs: [Tab, string][] = [['details', 'Detalhes'], ['checklist', 'Checklist'], ['comments', 'Comentários'], ['attachments', 'Anexos'], ['activity', 'Atividade']]
 const isEdit = computed(() => !!props.card)
 
 async function navigateTabs(event: KeyboardEvent) {
@@ -46,6 +50,7 @@ const full = ref<Card | null>(null)
 const loadingFull = ref(false)
 const loadFullError = ref('')
 let fullRequest = 0
+let disposed = false
 
 const title = ref(props.card?.title ?? '')
 const description = ref(props.card?.description ?? '')
@@ -94,6 +99,7 @@ async function loadFull() {
 }
 
 async function submit() {
+  if (saving.value) return
   saving.value = true
   errors.value = {}
   const payload = {
@@ -137,50 +143,91 @@ async function confirmDelete() {
 // --- Comentários ---
 const commentBody = ref('')
 const sendingComment = ref(false)
+const commentsReady = computed(() => !!full.value && !loadingFull.value && !loadFullError.value)
 const editingComment = ref<Comment | null>(null)
 const editingBody = ref('')
+const savingComment = ref(false)
+const removingComment = ref<string | null>(null)
+const mentionableUsers = ref<MentionUser[]>([])
+const loadingMentionUsers = ref(false)
+const mentionUsersError = ref('')
+let mentionRequest = 0
+
+async function loadMentionUsers() {
+  const projectUuid = props.projectUuid
+  const request = ++mentionRequest
+  loadingMentionUsers.value = true
+  mentionUsersError.value = ''
+  try {
+    const { data } = await api.get<Wrapped<MentionUser[]>>(`/projects/${projectUuid}/mentionable-users`)
+    if (!disposed && request === mentionRequest) mentionableUsers.value = data.data
+  } catch (e) {
+    if (!disposed && request === mentionRequest) mentionUsersError.value = errorMessage(e, 'Não foi possível carregar as pessoas para mencionar.')
+  } finally {
+    if (!disposed && request === mentionRequest) loadingMentionUsers.value = false
+  }
+}
+
+function isCurrentCard(uuid: string) { return !disposed && props.card?.uuid === uuid }
 
 function canManage(c: Comment): boolean {
   return auth.isAdmin || c.user?.uuid === auth.user?.uuid
 }
 
 async function sendComment() {
-  if (!props.card || !commentBody.value.trim()) return
+  if (!props.card || !commentsReady.value || !commentBody.value.trim() || sendingComment.value) return
+  const cardUuid = props.card.uuid
   sendingComment.value = true
   try {
-    const { data } = await api.post<Wrapped<Comment>>(`/cards/${props.card.uuid}/comments`, { body: commentBody.value.trim() })
+    const { data } = await api.post<Wrapped<Comment>>(`/cards/${cardUuid}/comments`, { body: commentBody.value.trim() })
+    if (!isCurrentCard(cardUuid)) return
     commentBody.value = ''
     if (full.value) {
       full.value.comments = [data.data, ...(full.value.comments ?? [])]
       full.value.comments_count = (full.value.comments_count ?? 0) + 1
     }
   } catch (e) {
-    toast.error(errorMessage(e, 'Falha ao comentar.'))
+    if (isCurrentCard(cardUuid)) toast.error(errorMessage(e, 'Falha ao comentar.'))
   } finally {
-    sendingComment.value = false
+    if (isCurrentCard(cardUuid)) sendingComment.value = false
   }
 }
 
 async function saveComment() {
-  if (!editingComment.value) return
+  if (!editingComment.value || !props.card || !commentsReady.value || !editingBody.value.trim() || savingComment.value) return
+  const cardUuid = props.card.uuid
+  const commentUuid = editingComment.value.uuid
+  savingComment.value = true
   try {
-    const { data } = await api.put<Wrapped<Comment>>(`/comments/${editingComment.value.uuid}`, { body: editingBody.value.trim() })
+    const { data } = await api.put<Wrapped<Comment>>(`/comments/${commentUuid}`, { body: editingBody.value.trim() })
+    if (!isCurrentCard(cardUuid)) return
     if (full.value?.comments) {
       const i = full.value.comments.findIndex((c) => c.uuid === data.data.uuid)
       if (i !== -1) full.value.comments[i] = data.data
     }
     editingComment.value = null
   } catch (e) {
-    toast.error(errorMessage(e, 'Falha ao editar o comentário.'))
+    if (isCurrentCard(cardUuid)) toast.error(errorMessage(e, 'Falha ao editar o comentário.'))
+  } finally {
+    if (isCurrentCard(cardUuid)) savingComment.value = false
   }
 }
 
 async function removeComment(c: Comment) {
+  if (!props.card || !commentsReady.value || removingComment.value || savingComment.value) return
+  const cardUuid = props.card.uuid
+  removingComment.value = c.uuid
   try {
     await api.delete(`/comments/${c.uuid}`)
-    if (full.value?.comments) full.value.comments = full.value.comments.filter((x) => x.uuid !== c.uuid)
+    if (isCurrentCard(cardUuid) && full.value?.comments) {
+      full.value.comments = full.value.comments.filter((x) => x.uuid !== c.uuid)
+      full.value.comments_count = full.value.comments.length
+      if (editingComment.value?.uuid === c.uuid) editingComment.value = null
+    }
   } catch (e) {
-    toast.error(errorMessage(e, 'Falha ao excluir o comentário.'))
+    if (isCurrentCard(cardUuid)) toast.error(errorMessage(e, 'Falha ao excluir o comentário.'))
+  } finally {
+    if (isCurrentCard(cardUuid)) removingComment.value = null
   }
 }
 
@@ -227,7 +274,7 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
   full.value = null
   loadingFull.value = false
   loadFullError.value = ''
-  tab.value = 'details'
+  tab.value = props.initialTab ?? 'details'
   title.value = props.card?.title ?? ''
   description.value = props.card?.description ?? ''
   columnUuid.value = props.card?.board_column_uuid ?? props.defaultColumnUuid
@@ -240,9 +287,16 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
   commentBody.value = ''
   editingComment.value = null
   editingBody.value = ''
+  sendingComment.value = false
+  savingComment.value = false
+  removingComment.value = null
   deleting.value = false
   void loadFull()
 }, { immediate: true })
+
+watch(() => props.projectUuid, () => { mentionableUsers.value = []; void loadMentionUsers() }, { immediate: true })
+watch(() => props.initialTab, (value) => { if (value) tab.value = value })
+onBeforeUnmount(() => { disposed = true; fullRequest++; mentionRequest++ })
 </script>
 
 <template>
@@ -258,7 +312,7 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
         :aria-selected="tab === t[0]"
         :aria-controls="`task-panel-${t[0]}`"
         :tabindex="tab === t[0] ? 0 : -1"
-        class="min-h-10 flex-1 border-b-2 px-2 py-2 font-medium transition"
+        class="min-h-10 border-b-2 px-2 py-2 font-medium transition sm:flex-1"
         :class="tab === t[0] ? 'border-brand-500 text-content' : 'border-transparent text-muted hover:bg-surface-2 hover:text-content'"
         @click="tab = t[0]"
         @keydown="navigateTabs"
@@ -335,14 +389,19 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
       </div>
     </form>
 
+    <div v-if="card" v-show="tab === 'checklist'" id="task-panel-checklist" role="tabpanel" aria-labelledby="task-tab-checklist">
+      <CardChecklist :key="card.uuid" :card-uuid="card.uuid" :project-uuid="projectUuid" @changed="emit('checklist-changed')" />
+    </div>
+
     <!-- Comentários -->
     <div v-if="tab === 'comments'" id="task-panel-comments" role="tabpanel" aria-labelledby="task-tab-comments" class="space-y-4">
+      <p v-if="mentionUsersError" role="alert" class="rounded-lg bg-surface-2 p-3 text-sm text-muted">{{ mentionUsersError }} <button type="button" class="min-h-9 font-semibold underline" @click="loadMentionUsers">Tentar novamente</button></p>
       <form class="flex gap-2" @submit.prevent="sendComment">
         <UserAvatar v-if="auth.user" :name="auth.user.name" :src="auth.user.avatar_url" :size="32" />
-        <div class="flex-1">
-          <textarea v-model="commentBody" aria-label="Novo comentário" class="input min-h-[72px]" rows="2" placeholder="Escreva um comentário…" @keydown.ctrl.enter.prevent="sendComment" @keydown.meta.enter.prevent="sendComment" />
+        <div class="min-w-0 flex-1">
+          <MentionInput v-model="commentBody" :users="mentionableUsers" :loading="loadingMentionUsers" :disabled="sendingComment || !commentsReady" label="Novo comentário" @submit="sendComment" />
           <div class="mt-2 flex justify-end">
-            <button type="submit" class="btn-primary px-3 py-1.5" :disabled="sendingComment || !commentBody.trim()">
+            <button type="submit" class="btn-primary px-3 py-1.5" :disabled="sendingComment || !commentsReady || !commentBody.trim()">
               {{ sendingComment ? 'Enviando…' : 'Comentar' }}
             </button>
           </div>
@@ -359,22 +418,22 @@ watch(() => `${props.card?.uuid ?? ''}:${props.defaultColumnUuid}:${props.defaul
               <span class="font-semibold text-content">{{ c.user?.name ?? 'Usuário removido' }}</span>
               <span class="text-subtle">{{ timeAgo(c.created_at) }}</span>
               <span v-if="canManage(c)" class="ml-auto flex gap-0.5">
-                <button type="button" class="rounded p-1 text-subtle hover:text-content" aria-label="Editar comentário" @click="editingComment = c; editingBody = c.body">
+                <button type="button" class="min-h-9 min-w-9 rounded p-1 text-subtle hover:text-content" :disabled="savingComment || !!removingComment" aria-label="Editar comentário" @click="editingComment = c; editingBody = c.body">
                   <AppIcon name="edit" class="h-3.5 w-3.5" />
                 </button>
-                <button type="button" class="rounded p-1 text-subtle hover:text-red-700" aria-label="Excluir comentário" @click="removeComment(c)">
+                <button type="button" class="min-h-9 min-w-9 rounded p-1 text-subtle hover:text-red-700" :disabled="savingComment || !!removingComment" aria-label="Excluir comentário" @click="removeComment(c)">
                   <AppIcon name="trash" class="h-3.5 w-3.5" />
                 </button>
               </span>
             </div>
             <div v-if="editingComment?.uuid === c.uuid" class="mt-2">
-              <textarea v-model="editingBody" aria-label="Editar comentário" class="input" rows="2" />
+              <MentionInput :key="c.uuid" v-model="editingBody" :users="mentionableUsers" :loading="loadingMentionUsers" :disabled="savingComment" label="Editar comentário" @submit="saveComment" />
               <div class="mt-1.5 flex justify-end gap-1">
-                <button type="button" class="btn-ghost px-2 py-1 text-xs" @click="editingComment = null">Cancelar</button>
-                <button type="button" class="btn-primary px-2 py-1 text-xs" @click="saveComment">Salvar</button>
+                <button type="button" class="btn-ghost min-h-9 px-2 py-1 text-xs" :disabled="savingComment" @click="editingComment = null">Cancelar</button>
+                <button type="button" class="btn-primary min-h-9 px-2 py-1 text-xs" :disabled="savingComment || !editingBody.trim()" @click="saveComment">{{ savingComment ? 'Salvando…' : 'Salvar' }}</button>
               </div>
             </div>
-            <p v-else class="mt-1 whitespace-pre-wrap text-sm text-content">{{ c.body }}</p>
+            <CommentBody v-else class="mt-1" :body="c.body" />
           </div>
         </li>
       </ul>

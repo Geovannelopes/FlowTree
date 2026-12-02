@@ -8,6 +8,7 @@ import type { BoardColumn, Card, Priority, Wrapped } from '@/types'
 import type { TableField } from '@/types/board'
 import AppIcon from '@/components/AppIcon.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
+import ChecklistProgress from '@/components/ChecklistProgress.vue'
 
 const props = defineProps<{ card: Card; columns: BoardColumn[]; visibleFields: TableField[]; selected?: boolean; busy?: boolean }>()
 const emit = defineEmits<{ open: [card: Card]; updated: [card: Card]; refresh: []; select: [selected: boolean]; duplicate: [card: Card]; saving: [uuid: string, busy: boolean] }>()
@@ -196,6 +197,9 @@ function cellColor(color: string | undefined) {
         </div>
       </div>
       <span class="sr-only" role="status">{{ announcement }}</span>
+      <div v-if="current.checklist_items_count" class="pb-1 pl-10">
+        <ChecklistProgress :total="current.checklist_items_count" :completed="current.checklist_completed_count" />
+      </div>
     </td>
     <td v-if="has('assignee')" class="task-assignee-cell">
       <div class="flex items-center gap-2">

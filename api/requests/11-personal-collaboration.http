@@ -1,0 +1,79 @@
+# Fase 3 — módulo tasks. Use um banco de desenvolvimento para as mutações.
+@host = http://localhost:9050/api
+@token = COLE_O_TOKEN_AQUI
+@projectUuid = COLE_O_UUID_DO_PROJETO
+@cardUuid = COLE_O_UUID_DA_TAREFA
+@itemUuid = COLE_O_UUID_DA_ETAPA
+@secondItemUuid = COLE_O_UUID_DA_SEGUNDA_ETAPA
+@personUuid = COLE_O_UUID_DA_PESSOA_ATIVA
+@commentUuid = COLE_O_UUID_DO_COMENTARIO
+
+### Somente tarefas abertas atribuídas à conta do token; projetos arquivados ficam fora
+GET {{host}}/my-tasks?bucket=all&per_page=25&page=1
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### summary respeita projeto, prioridade e busca; bucket filtra somente data
+GET {{host}}/my-tasks?bucket=overdue&project_uuid={{projectUuid}}&priority=high&search=Revisar
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Concluídas têm uma categoria separada; outros buckets: today, upcoming, no_date
+GET {{host}}/my-tasks?bucket=completed
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Pessoas elegíveis para menção (UUID, nome e avatar; sem e-mail)
+GET {{host}}/projects/{{projectUuid}}/mentionable-users
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Publicar menção; máximo 20 pessoas únicas; autor não recebe aviso próprio
+POST {{host}}/cards/{{cardUuid}}/comments
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{"body": "@[Pessoa]({{personUuid}}), pode revisar esta tarefa?"}
+
+### Editar texto mantendo a pessoa mencionada não repete a notificação
+PUT {{host}}/comments/{{commentUuid}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{"body": "@[Pessoa]({{personUuid}}), pode revisar esta tarefa e confirmar os critérios?"}
+
+### Listar checklist em ordem
+GET {{host}}/cards/{{cardUuid}}/checklist
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Adicionar etapa pendente; máximo 200 por tarefa
+POST {{host}}/cards/{{cardUuid}}/checklist
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{"title": "Revisar critérios de aceite"}
+
+### Renomear ou concluir etapa; concluir checklist não conclui a tarefa
+PUT {{host}}/cards/{{cardUuid}}/checklist/{{itemUuid}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{"title": "Revisar critérios com a equipe", "is_completed": true}
+
+### Reordenar: enviar TODOS os UUIDs atuais, sem duplicatas
+PATCH {{host}}/cards/{{cardUuid}}/checklist/reorder
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{"item_uuids": ["{{secondItemUuid}}", "{{itemUuid}}"]}
+
+### Excluir uma etapa; posições restantes são compactadas
+DELETE {{host}}/cards/{{cardUuid}}/checklist/{{itemUuid}}
+Accept: application/json
+Authorization: Bearer {{token}}

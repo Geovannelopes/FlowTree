@@ -23,7 +23,10 @@ export const navigation: NavGroup[] = [
     key: 'tasks',
     label: 'Trabalho',
     module: 'tasks',
-    items: [{ label: 'Projetos', to: { name: 'projects' }, icon: 'projects', matchPrefix: '/projects' }],
+    items: [
+      { label: 'Minhas tarefas', to: { name: 'my-tasks' }, icon: 'check', matchPrefix: '/my-tasks' },
+      { label: 'Projetos', to: { name: 'projects' }, icon: 'projects', matchPrefix: '/projects' },
+    ],
   },
   {
     key: 'admin',

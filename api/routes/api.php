@@ -19,6 +19,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\BoardView\BoardViewController;
+use App\Http\Controllers\Checklist\ChecklistController;
+use App\Http\Controllers\MyTask\MyTaskController;
+use App\Http\Controllers\Mention\MentionController;
 
 /*
 |--------------------------------------------------------------------------
@@ -97,6 +100,8 @@ Route::middleware(['auth:api', 'throttle:api'])->group(function () {
     |----------------------------------------------------------------------
     */
     Route::middleware('module:tasks')->group(function () {
+        Route::get('/my-tasks', [MyTaskController::class, 'index']);
+        Route::get('/projects/{projectUuid}/mentionable-users', [MentionController::class, 'index']);
         Route::get('/assignable-users', [UserController::class, 'assignable']);
         Route::get('/flags', [FlagController::class, 'index']);
         Route::get('/priorities', [PriorityController::class, 'index']);
@@ -149,6 +154,13 @@ Route::middleware(['auth:api', 'throttle:api'])->group(function () {
         Route::put('/cards/{uuid}', [CardController::class, 'update']);
         Route::patch('/cards/{uuid}/move', [CardController::class, 'move']);
         Route::delete('/cards/{uuid}', [CardController::class, 'destroy']);
+
+        // Comentários
+        Route::get('/cards/{cardUuid}/checklist', [ChecklistController::class, 'index']);
+        Route::post('/cards/{cardUuid}/checklist', [ChecklistController::class, 'store']);
+        Route::patch('/cards/{cardUuid}/checklist/reorder', [ChecklistController::class, 'reorder']);
+        Route::put('/cards/{cardUuid}/checklist/{itemUuid}', [ChecklistController::class, 'update']);
+        Route::delete('/cards/{cardUuid}/checklist/{itemUuid}', [ChecklistController::class, 'destroy']);
 
         // Comentários
         Route::get('/cards/{cardUuid}/comments', [CommentController::class, 'index']);

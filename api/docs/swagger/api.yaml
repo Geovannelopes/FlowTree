@@ -18,7 +18,7 @@ info:
 servers:
   - url: http://localhost:5100/api
     description: API direto (container flowtree-api)
-  - url: http://localhost:5600/api
+  - url: http://localhost:9050/api
     description: Via front (nginx do flowtree-app, mesma origem)
 
 tags:
@@ -42,6 +42,8 @@ tags:
     description: Sprints do projeto (módulo `tasks`)
   - name: Cards
     description: Cards do board (módulo `tasks`)
+  - name: Organização pessoal
+    description: Minhas tarefas e checklists (módulo `tasks`)
   - name: Comentários
     description: Comentários dos cards (módulo `tasks`)
   - name: Anexos
@@ -1804,7 +1806,12 @@ paths:
     post:
       tags: [Comentários]
       summary: Comentar no card
-      description: Notifica (`card_commented`) o responsável e o criador do card, exceto o próprio autor.
+      description: |
+        Notifica (`card_commented`) o responsável e o criador, exceto o autor.
+        Menções usam o token `@[Nome](UUID)` no body, com até 20 pessoas distintas, ativas
+        e com módulo tasks ou administradoras. Cada pessoa mencionada recebe somente
+        `card_mentioned`, mesmo se também for responsável/criadora. Não notifica o autor.
+        HTML permanece texto; a API não interpreta markup. Destinatário inválido resulta em 422.
       requestBody:
         required: true
         content:
@@ -1838,7 +1845,7 @@ paths:
     put:
       tags: [Comentários]
       summary: Editar comentário
-      description: Somente o autor ou um administrador.
+      description: Somente o autor ou um administrador. Menções usam `@[Nome](UUID)`; somente pessoas adicionadas nesta edição recebem `card_mentioned`. Alterar apenas o texto não repete avisos. Tarefa excluída resulta em 404.
       requestBody:
         required: true
         content:
@@ -2087,6 +2094,156 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /my-tasks:
+    get:
+      tags: [Organização pessoal]
+      summary: Listar tarefas atribuídas à conta conectada
+      description: |
+        Exclui tarefas removidas e projetos arquivados. O responsável é sempre o usuário
+        autenticado; `assignee_uuid` é proibido. Mantém o acesso existente pelo módulo tasks.
+        `all` inclui somente abertas; `completed` inclui somente concluídas.
+        `summary` respeita busca/projeto/prioridade, antes de aplicar bucket/paginação.
+        Prazos usam `APP_TIMEZONE` (padrão America/Sao_Paulo). Ordena prazo crescente,
+        sem prazo por último e desempate pelo ID. Retorna `today` na timezone do servidor.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: bucket, in: query, schema: { type: string, enum: [all, overdue, today, upcoming, no_date, completed], default: all } }
+        - { name: search, in: query, schema: { type: string, maxLength: 255 }, description: Busca em título ou descrição }
+        - { name: project_uuid, in: query, schema: { type: string, format: uuid } }
+        - { name: priority, in: query, schema: { $ref: '#/components/schemas/PrioritySlug' } }
+      responses:
+        '200':
+          description: Tarefas paginadas, contagens e data do servidor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MyTasksResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /projects/{projectUuid}/mentionable-users:
+    parameters:
+      - { name: projectUuid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Comentários]
+      summary: Pessoas disponíveis para mencionar
+      description: Contas ativas com módulo tasks ou administradoras. O acesso atual é global pelo módulo tasks; vínculo de membro não restringe o projeto. Retorna apenas UUID, nome e avatar.
+      responses:
+        '200':
+          description: Pessoas ordenadas por nome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/MentionUser' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /cards/{cardUuid}/checklist:
+    parameters:
+      - { name: cardUuid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Organização pessoal]
+      summary: Listar etapas da tarefa na ordem salva
+      responses:
+        '200':
+          description: Etapas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChecklistCollection' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Organização pessoal]
+      summary: Adicionar etapa pendente ao final do checklist
+      description: Até 200 etapas por tarefa. Etapas não alteram WIP, métricas ou status da tarefa. Checklists não são copiados na duplicação. Mutação emite card.changed após commit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        '201':
+          description: Etapa criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChecklistItemData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /cards/{cardUuid}/checklist/{itemUuid}:
+    parameters:
+      - { name: cardUuid, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: itemUuid, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Organização pessoal]
+      summary: Editar texto ou conclusão de uma etapa
+      description: Etapa deve pertencer à tarefa. Concluir define completed_at; reabrir limpa essa data. Não muda o status da tarefa. Emite card.changed após commit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, minLength: 1, maxLength: 255 }
+                is_completed: { type: boolean }
+      responses:
+        '200':
+          description: Etapa atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChecklistItemData' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Organização pessoal]
+      summary: Excluir etapa e compactar a ordem restante
+      responses:
+        '204': { description: Etapa excluída; emite card.changed após commit }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /cards/{cardUuid}/checklist/reorder:
+    parameters:
+      - { name: cardUuid, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Organização pessoal]
+      summary: Reordenar todas as etapas de uma tarefa
+      description: Envie todos e somente os UUIDs do checklist, sem repetição. Lista vazia é aceita apenas para checklist vazio. A operação é atômica e emite card.changed após commit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_uuids]
+              properties:
+                item_uuids: { type: array, maxItems: 200, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Checklist na nova ordem
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChecklistCollection' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2172,6 +2329,74 @@ components:
             message: Too Many Attempts.
 
   schemas:
+    MentionUser:
+      type: object
+      required: [uuid, name]
+      properties:
+        uuid: { type: string, format: uuid }
+        name: { type: string }
+        avatar_url: { type: string, nullable: true, description: Presente na lista de pessoas disponíveis }
+    ChecklistItem:
+      type: object
+      required: [uuid, title, is_completed, position, completed_at]
+      properties:
+        uuid: { type: string, format: uuid }
+        title: { type: string, maxLength: 255 }
+        is_completed: { type: boolean }
+        position: { type: integer, minimum: 0 }
+        completed_at: { type: string, format: date-time, nullable: true }
+    ChecklistItemData:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/ChecklistItem' }
+    ChecklistCollection:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ChecklistItem' } }
+    MyTask:
+      allOf:
+        - $ref: '#/components/schemas/Card'
+        - type: object
+          properties:
+            project:
+              type: object
+              properties:
+                uuid: { type: string, format: uuid }
+                name: { type: string }
+                color: { $ref: '#/components/schemas/HexColor' }
+            column:
+              type: object
+              properties:
+                uuid: { type: string, format: uuid }
+                name: { type: string }
+                color: { $ref: '#/components/schemas/HexColor' }
+            due_bucket: { type: string, enum: [overdue, today, upcoming, no_date, completed] }
+    MyTasksResponse:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/MyTask' } }
+        today: { type: string, format: date }
+        summary:
+          type: object
+          properties:
+            all: { type: integer, description: Total em aberto }
+            overdue: { type: integer }
+            today: { type: integer }
+            upcoming: { type: integer }
+            no_date: { type: integer }
+            completed: { type: integer }
+        meta:
+          type: object
+          properties:
+            current_page: { type: integer }
+            last_page: { type: integer }
+            per_page: { type: integer }
+            total: { type: integer }
+        links:
+          type: object
+          properties:
+            next: { type: string, nullable: true }
+            prev: { type: string, nullable: true }
     CardBulkInput:
       type: object
       required: [card_uuids, changes]
@@ -2249,7 +2474,7 @@ components:
       enum: [planned, active, completed]
     NotificationType:
       type: string
-      enum: [card_assigned, card_commented]
+      enum: [card_assigned, card_commented, card_mentioned]
 
     # ---- envelopes
     Message:
@@ -2695,6 +2920,8 @@ components:
     Card:
       type: object
       properties:
+        checklist_items_count: { type: integer, description: Total de etapas, separado das métricas de cards }
+        checklist_completed_count: { type: integer, description: Etapas concluídas }
         id:
           type: integer
         uuid:
@@ -2858,6 +3085,7 @@ components:
     Comment:
       type: object
       properties:
+        mentions: { type: array, items: { $ref: '#/components/schemas/MentionUser' } }
         id:
           type: integer
         uuid:
@@ -2949,7 +3177,11 @@ components:
               type: string
             comment_excerpt:
               type: string
-              description: Apenas em `card_commented`
+              description: Em card_commented e card_mentioned; texto legível sem UUIDs de menções
+            comment_uuid:
+              type: string
+              format: uuid
+              description: Presente em card_mentioned
         read:
           type: boolean
         read_at:

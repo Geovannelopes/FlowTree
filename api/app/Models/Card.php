@@ -69,6 +69,16 @@ class Card extends Model
         return $this->hasMany(Comment::class)->latest();
     }
 
+    public function checklistItems(): HasMany
+    {
+        return $this->hasMany(ChecklistItem::class)->orderBy('position')->orderBy('id');
+    }
+
+    public function checklistCompleted(): HasMany
+    {
+        return $this->hasMany(ChecklistItem::class)->where('is_completed', true);
+    }
+
     public function attachments(): HasMany
     {
         return $this->hasMany(Attachment::class)->latest();

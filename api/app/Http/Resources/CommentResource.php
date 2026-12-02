@@ -14,6 +14,7 @@ class CommentResource extends JsonResource
             'uuid' => $this->uuid,
             'card_id' => $this->card_id,
             'body' => $this->body,
+            'mentions' => $this->whenLoaded('mentions', fn () => $this->mentions->map(fn ($user) => ['uuid' => $user->uuid, 'name' => $user->name])),
             'user' => $this->whenLoaded('user', fn () => $this->user ? new UserResource($this->user) : null),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
